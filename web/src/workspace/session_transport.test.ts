@@ -45,6 +45,18 @@ describe("createWorkflowTransport().replayView", () => {
     expect(fold.terminal).toBe(true);
   });
 
+  it("the gateway's pause state (event: host) reaches onGatewayPaused; a reopen clears it first", async () => {
+    const host = (paused: boolean) => `event: host\ndata: ${JSON.stringify({ paused, paused_at: null, paused_by: null, reason: null })}\n\n`;
+    const frame = `${host(true)}id: ${view.cursor.token}\nevent: view\ndata: ${JSON.stringify(view)}\n\n${host(false)}event: done\ndata: {}\n\n`;
+    stubFetch(() => new Response(frame, { status: 200, headers: { "Content-Type": "text/event-stream" } }));
+    const seen: boolean[] = [];
+    const rv = createWorkflowTransport({ onDeltaError: () => {}, onGatewayPaused: (p) => seen.push(p) }).replayView!;
+    const fold = new ReplayViewFold();
+    await rv.streamView(view.root_run_id, { signal: new AbortController().signal, onFrame: (f) => fold.apply(f) });
+    expect(seen).toEqual([false, true, false]);
+    expect(fold.view?.cursor.token).toBe(view.cursor.token);
+  });
+
   it("a gateway without the route is told apart from a missing run", async () => {
     stubFetch(() => new Response('{"detail":"Not Found"}', { status: 404 }));
     const rv = createWorkflowTransport({ onDeltaError: () => {} }).replayView!;

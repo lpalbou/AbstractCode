@@ -300,6 +300,8 @@ export function CodeWorkspace() {
   const [draft, setDraft] = useState("");
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
+  // The whole gateway is paused (`event: host` on the open run's stream): the message waits.
+  const [gatewayPaused, setGatewayPaused] = useState(false);
   const [sending, setSending] = useState(false);
   const sendLock = useRef(false);
   // A Stop pressed while the run was starting: answered at once ("Stopping…" at the top) until the
@@ -470,6 +472,7 @@ export function CodeWorkspace() {
         },
         repeats: repeatTurns.current,
         unaddressed: unaddressedTurns.current,
+        onGatewayPaused: setGatewayPaused,
         onDeltaError: (report) => {
           const scope = streamScopeRef.current;
           const note = malformedDeltaNote(report, lastMessageIdRef.current);
@@ -2340,6 +2343,12 @@ export function CodeWorkspace() {
                 <button type="button" className="af-setting-btn af-setting-btn--quiet" onClick={() => setStopMisses((list) => list.filter((m) => m.id !== miss.id))}>Dismiss</button>
               </div>
             ))}
+            {/* Not dismissable: it holds exactly while the gateway says it is paused. */}
+            {gatewayPaused && active ? (
+              <div className="code-notice" role="status" data-field="gateway-paused">
+                AbstractGateway is paused — your message waits until you resume it
+              </div>
+            ) : null}
             {notice ? (
               <div className="code-notice" role="status">
                 {notice}

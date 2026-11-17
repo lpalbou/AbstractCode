@@ -1,6 +1,7 @@
 import { gatewayApiPath } from "@abstractframework/ui-kit";
 import { createReplayViewTransport, type WorkflowTransport } from "@abstractframework/panel-chat";
 import { gateway, gatewayRequest } from "./transport";
+import { hostPausedFromSse } from "../lib/gateway_client";
 import { StreamGate } from "./stream_gate";
 import { noteRepeats, noteRepeatsFrame, noteUnaddressed, noteUnaddressedFrame } from "./mentions";
 import type { ChatAuthor } from "@abstractframework/panel-chat";
@@ -29,6 +30,9 @@ export function createWorkflowTransport(options: {
   /** Turns the agent was not addressed in (the person's message carries `agent_addressed: false`),
    * noted by run id from every view read and view frame: app.tsx shows no reply under way for them. */
   unaddressed?: Set<string>;
+  /** The gateway's pause state (`event: host` on a run's ledger or view stream). Told `false`
+   * when a stream (re)opens: a gateway still paused says so again at once. */
+  onGatewayPaused?: (paused: boolean) => void;
   /** Stream rules (hidden tab holds none; one per run and kind); tests inject theirs. */
   streams?: StreamGate;
 }): WorkflowTransport {
@@ -61,7 +65,11 @@ export function createWorkflowTransport(options: {
             onStep(event);
           },
           signal: inner,
-          on_open: onOpen,
+          on_open: () => {
+            options.onGatewayPaused?.(false);
+            onOpen?.();
+          },
+          on_host: options.onGatewayPaused,
           on_delta: onDelta
             ? (delta, frame) => {
                 if (frame?.author) options.onDeltaAuthor?.(delta.run_id, frame.author);
@@ -93,11 +101,14 @@ export function createWorkflowTransport(options: {
         let lastEventId = opts.lastEventId;
         let bytes = 0;
         return streams.run(`view:${id}`, opts.signal, async (inner) => {
+          options.onGatewayPaused?.(false);
           const result = await replay.streamView(id, {
             ...opts,
             lastEventId,
             signal: inner,
             onFrame: (frame) => {
+              const paused = hostPausedFromSse(frame.event, frame.data);
+              if (paused !== null) options.onGatewayPaused?.(paused);
               if (frame.id) lastEventId = frame.id;
               if (options.repeats) noteRepeatsFrame(frame, options.repeats);
               if (options.unaddressed) noteUnaddressedFrame(frame, options.unaddressed);
