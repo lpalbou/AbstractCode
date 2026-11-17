@@ -479,7 +479,7 @@ pub fn header(
 /// `queue_part` (empty, or "N queued …") rides along like on every line.
 pub(crate) fn gateway_paused_line(queue_part: &str) -> String {
     let mut text = String::from(
-        "⏸ AbstractGateway is paused — your message waits until you resume it (menu-bar icon)",
+        "⏸ AbstractGateway is paused — your message waits until it is resumed",
     );
     if !queue_part.is_empty() {
         text.push_str("  ·  ");
@@ -1727,7 +1727,7 @@ mod tests {
         let line = gateway_paused_line("");
         assert_eq!(
             line,
-            "⏸ AbstractGateway is paused — your message waits until you resume it (menu-bar icon)"
+            "⏸ AbstractGateway is paused — your message waits until it is resumed"
         );
         assert!(!line.contains("working"));
         assert_eq!(

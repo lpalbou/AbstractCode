@@ -1923,7 +1923,6 @@ impl Runner {
                 // reaches the HEADER through the workflow update below; no
                 // transcript notice repeats it (operator ask 2026-10-10).
                 let resolved = started.resolved;
-                let runner_warning = started.runner_warning;
                 let sent_default = flow_id == crate::discovery::GATEWAY_DEFAULT_SENTINEL;
                 let note_session = session_id.clone();
                 self.post(move || {
@@ -1949,14 +1948,6 @@ impl Runner {
                     // discard already emptied its pending list).
                     let current = store.session_id.with_untracked(|s| s == &started_session);
                     apply_start_binding(&store, &tx, &rid, &started_session, entities_answer);
-                    // The gateway accepted the run but says it may not start
-                    // soon (paused, or no runner): one notice in its words.
-                    // The paused STATE comes from the stream's host frame.
-                    if let Some(text) = runner_warning.filter(|_| current) {
-                        store
-                            .fold
-                            .update(|f| f.push_item(crate::transcript::Item::Info { text }));
-                    }
                     // Custody transfers: the sent batch leaves the pending
                     // list (chips added mid-flight survive) and the 📎
                     // line records what rode this turn.

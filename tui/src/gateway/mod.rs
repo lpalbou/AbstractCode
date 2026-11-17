@@ -1274,10 +1274,6 @@ pub struct StartedRun {
     /// calls name it as `repeat_of`. Empty for a started agent run (its
     /// `run_id` is the turn).
     pub turn_id: String,
-    /// `runner_warning`: why the accepted run may not start soon (the
-    /// gateway is paused, or no runner serves it). Shown as one notice;
-    /// the paused STATE comes from the stream's `event: host`.
-    pub runner_warning: Option<String>,
 }
 
 impl StartedRun {
@@ -1426,13 +1422,11 @@ pub fn started_run_from_response(resp: &Value) -> GwResult<StartedRun> {
             }
         })
         .filter(|r| !r.flow_id.is_empty());
-    let runner_warning = Some(field("runner_warning")).filter(|w| !w.is_empty());
     Ok(StartedRun {
         run_id,
         resolved,
         agent_addressed,
         turn_id,
-        runner_warning,
     })
 }
 
@@ -1686,31 +1680,6 @@ mod tests {
                 .is_err(),
             "no turn_id names the recorded turn: an error, never a guess"
         );
-    }
-
-    /// `runner_warning` (gateway paused, or no runner): carried verbatim
-    /// when non-empty; absent, null or blank → None.
-    #[test]
-    fn start_response_carries_the_runner_warning() {
-        let w = started_run_from_response(
-            &json!({"run_id": "r1", "runner_warning": "gateway execution is paused: queued"}),
-        )
-        .unwrap();
-        assert_eq!(
-            w.runner_warning.as_deref(),
-            Some("gateway execution is paused: queued")
-        );
-        for answer in [
-            json!({"run_id": "r1"}),
-            json!({"run_id": "r1", "runner_warning": null}),
-            json!({"run_id": "r1", "runner_warning": "  "}),
-        ] {
-            assert_eq!(
-                started_run_from_response(&answer).unwrap().runner_warning,
-                None,
-                "{answer}"
-            );
-        }
     }
 
     #[test]

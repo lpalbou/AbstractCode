@@ -462,6 +462,9 @@ export function CodeWorkspace() {
   const streamScope = `${identity}:${session.sessionId}:${session.runId}`;
   const streamScopeRef = useRef(streamScope);
   streamScopeRef.current = streamScope;
+  // A new run (or session) starts unpaused: its own stream says `event: host`
+  // at once if the gateway is still paused.
+  useEffect(() => setGatewayPaused(false), [streamScope]);
   const lastMessageIdRef = useRef<string | null>(null);
   const [streamNotes, setStreamNotes] = useState<{ scope: string; notes: StreamNote[] }>({ scope: "", notes: [] });
   const workflowTransport = useMemo(
@@ -2346,7 +2349,7 @@ export function CodeWorkspace() {
             {/* Not dismissable: it holds exactly while the gateway says it is paused. */}
             {gatewayPaused && active ? (
               <div className="code-notice" role="status" data-field="gateway-paused">
-                AbstractGateway is paused — your message waits until you resume it
+                AbstractGateway is paused — your message waits until it is resumed
               </div>
             ) : null}
             {notice ? (
