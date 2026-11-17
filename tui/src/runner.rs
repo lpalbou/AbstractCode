@@ -1923,6 +1923,7 @@ impl Runner {
                 // reaches the HEADER through the workflow update below; no
                 // transcript notice repeats it (operator ask 2026-10-10).
                 let resolved = started.resolved;
+                let runner_warning = started.runner_warning;
                 let sent_default = flow_id == crate::discovery::GATEWAY_DEFAULT_SENTINEL;
                 let note_session = session_id.clone();
                 self.post(move || {
@@ -1948,6 +1949,14 @@ impl Runner {
                     // discard already emptied its pending list).
                     let current = store.session_id.with_untracked(|s| s == &started_session);
                     apply_start_binding(&store, &tx, &rid, &started_session, entities_answer);
+                    // The gateway accepted the run but says it may not start
+                    // soon (paused, or no runner): one notice in its words.
+                    // The paused STATE comes from the stream's host frame.
+                    if let Some(text) = runner_warning.filter(|_| current) {
+                        store
+                            .fold
+                            .update(|f| f.push_item(crate::transcript::Item::Info { text }));
+                    }
                     // Custody transfers: the sent batch leaves the pending
                     // list (chips added mid-flight survive) and the 📎
                     // line records what rode this turn.
@@ -3154,6 +3163,7 @@ pub(crate) fn apply_start_binding(
     store.run_started.set(Some(std::time::Instant::now()));
     store.elapsed_secs.set(0);
     store.paused.set_if_changed(false);
+    store.gateway_paused.set_if_changed(false);
     store.fold.update(|f| {
         f.begin_run(run_id);
         if entities_answer {
@@ -3696,6 +3706,17 @@ pub fn apply_live_event(store: &Store, root: &str, ev: crate::live::LiveEvent) {
     }
 }
 
+/// The gateway's pause state, from the ROOT stream of `root` (`event:
+/// host`). Stale-stream guarded: an abandoned run's stream changes nothing.
+/// Each root (re)connect first clears it — a gateway that is still paused
+/// says so again the moment the stream opens.
+pub fn apply_gateway_paused(store: &Store, root: &str, paused: bool) {
+    if store.fold.with_untracked(|f| f.root_run_id() != root) {
+        return;
+    }
+    store.gateway_paused.set_if_changed(paused);
+}
+
 /// The ROOT stream (re)connected: drop every live bubble before the
 /// snapshots that follow rebuild the calls still open (CONTRACTS.md S-2
 /// §3).
@@ -3776,10 +3797,14 @@ fn stream_run(
         let wake_cursor = wake.clone();
         if is_root {
             let root = root_run_id.clone();
-            wake.post(move || reset_live_on_connect(&store, &root));
+            wake.post(move || {
+                reset_live_on_connect(&store, &root);
+                apply_gateway_paused(&store, &root, false);
+            });
         }
         let wake_live = wake.clone();
-        let outcome = client.stream_ledger(
+        let wake_host = wake.clone();
+        let outcome = client.stream_ledger_with_host(
             &run_id,
             cursor,
             &stop,
@@ -3859,6 +3884,15 @@ fn stream_run(
                         });
                     }
                 }
+            },
+            // The gateway's pause state (`event: host`): root stream only,
+            // like the live frames — every stream of the tree carries it.
+            |paused| {
+                if !is_root {
+                    return;
+                }
+                let root = root_run_id.clone();
+                wake_host.post(move || apply_gateway_paused(&store, &root, paused));
             },
         );
 
@@ -7847,6 +7881,42 @@ mod tests {
                 store.host_state.get_untracked(),
                 HostState::Unsupported(_)
             ));
+        });
+        root.dispose();
+    }
+
+    /// Gateway paused process-wide (`event: host` on the root stream): the
+    /// turn shows as waiting, not thinking; resuming returns it to normal.
+    /// A stale run's stream changes nothing, and each connect clears it.
+    #[test]
+    fn a_paused_gateway_turns_the_busy_turn_into_a_wait() {
+        use crate::ui::companion_view::observed_pose;
+        use abstracttui::prelude::AvatarPose;
+        let (root, ()) = abstracttui::reactive::create_root(|cx| {
+            let store = crate::store::Store::create(cx);
+            let (tx, _rx) = std::sync::mpsc::channel::<Cmd>();
+            store.session_id.set("s1".into());
+            apply_start_binding(&store, &tx, "root1", "s1", false);
+            assert_eq!(observed_pose(store), AvatarPose::Thinking);
+
+            apply_gateway_paused(&store, "old-root", true);
+            assert!(
+                !store.gateway_paused.get_untracked(),
+                "stale stream ignored"
+            );
+
+            apply_gateway_paused(&store, "root1", true);
+            assert!(store.gateway_paused.get_untracked());
+            assert_eq!(observed_pose(store), AvatarPose::Waiting);
+            assert_eq!(AvatarPose::Waiting.label(), "Waiting");
+
+            apply_gateway_paused(&store, "root1", false);
+            assert_eq!(observed_pose(store), AvatarPose::Thinking);
+
+            // A new turn never inherits the previous turn's pause.
+            apply_gateway_paused(&store, "root1", true);
+            apply_start_binding(&store, &tx, "root2", "s1", false);
+            assert!(!store.gateway_paused.get_untracked());
         });
         root.dispose();
     }

@@ -993,10 +993,39 @@ impl GatewayClient {
         run_id: &str,
         after: u64,
         stop: &Arc<AtomicBool>,
+        on_cursor: impl FnMut(u64),
+        on_batch: impl FnMut(Vec<Value>),
+        on_skipped: impl FnMut(usize),
+        on_live: impl FnMut(Result<crate::live::LiveEvent, String>),
+    ) -> GwResult<bool> {
+        self.stream_ledger_with_host(
+            run_id,
+            after,
+            stop,
+            on_cursor,
+            on_batch,
+            on_skipped,
+            on_live,
+            |_| {},
+        )
+    }
+
+    /// [`Self::stream_ledger`], plus the gateway's pause state: `on_host`
+    /// receives `paused` from each `event: host` frame (sent when the
+    /// stream opens while the gateway is paused, then on every change).
+    /// A host frame without a boolean `paused` is ignored like any other
+    /// unknown frame; older gateways never send one.
+    #[allow(clippy::too_many_arguments)] // one callback per event class
+    pub fn stream_ledger_with_host(
+        &self,
+        run_id: &str,
+        after: u64,
+        stop: &Arc<AtomicBool>,
         mut on_cursor: impl FnMut(u64),
         mut on_batch: impl FnMut(Vec<Value>),
         mut on_skipped: impl FnMut(usize),
         mut on_live: impl FnMut(Result<crate::live::LiveEvent, String>),
+        mut on_host: impl FnMut(bool),
     ) -> GwResult<bool> {
         let path = format!("/runs/{}/ledger/stream?after={after}", url_encode(run_id));
         let req = self.with_auth(
@@ -1050,6 +1079,16 @@ impl GatewayClient {
                         Err(()) => skipped += 1,
                     },
                     "done" => saw_done = true,
+                    "host" => {
+                        if let Some(paused) = parse_host_paused(&ev.data) {
+                            // Ordered like a live frame: records parsed
+                            // ahead of it fold first.
+                            if !records.is_empty() {
+                                on_batch(std::mem::take(&mut records));
+                            }
+                            on_host(paused);
+                        }
+                    }
                     other => match crate::live::parse_event(other, &ev.data) {
                         // Live frames flush any records parsed ahead of
                         // them first: arrival order is the contract (a
@@ -1090,6 +1129,16 @@ pub(crate) fn parse_step_data(data: &str) -> Result<(u64, Option<Value>), ()> {
     let cursor = v.get("cursor").and_then(Value::as_u64).unwrap_or(0);
     let record = v.get("record").filter(|r| r.is_object()).cloned();
     Ok((cursor, record))
+}
+
+/// `paused` from an SSE `event: host` frame's data (`{"paused": bool,
+/// "paused_at", "paused_by", "reason"}`). `None` when the data is not JSON
+/// or carries no boolean `paused`: such a frame is ignored.
+pub(crate) fn parse_host_paused(data: &str) -> Option<bool> {
+    serde_json::from_str::<Value>(data)
+        .ok()?
+        .get("paused")
+        .and_then(Value::as_bool)
 }
 
 /// Hand-rolled multipart/form-data body for the attachment upload
@@ -1225,6 +1274,10 @@ pub struct StartedRun {
     /// calls name it as `repeat_of`. Empty for a started agent run (its
     /// `run_id` is the turn).
     pub turn_id: String,
+    /// `runner_warning`: why the accepted run may not start soon (the
+    /// gateway is paused, or no runner serves it). Shown as one notice;
+    /// the paused STATE comes from the stream's `event: host`.
+    pub runner_warning: Option<String>,
 }
 
 impl StartedRun {
@@ -1373,11 +1426,13 @@ pub fn started_run_from_response(resp: &Value) -> GwResult<StartedRun> {
             }
         })
         .filter(|r| !r.flow_id.is_empty());
+    let runner_warning = Some(field("runner_warning")).filter(|w| !w.is_empty());
     Ok(StartedRun {
         run_id,
         resolved,
         agent_addressed,
         turn_id,
+        runner_warning,
     })
 }
 
@@ -1630,6 +1685,97 @@ mod tests {
             started_run_from_response(&json!({"run_id": "run9", "agent": "not_addressed"}))
                 .is_err(),
             "no turn_id names the recorded turn: an error, never a guess"
+        );
+    }
+
+    /// `runner_warning` (gateway paused, or no runner): carried verbatim
+    /// when non-empty; absent, null or blank → None.
+    #[test]
+    fn start_response_carries_the_runner_warning() {
+        let w = started_run_from_response(
+            &json!({"run_id": "r1", "runner_warning": "gateway execution is paused: queued"}),
+        )
+        .unwrap();
+        assert_eq!(
+            w.runner_warning.as_deref(),
+            Some("gateway execution is paused: queued")
+        );
+        for answer in [
+            json!({"run_id": "r1"}),
+            json!({"run_id": "r1", "runner_warning": null}),
+            json!({"run_id": "r1", "runner_warning": "  "}),
+        ] {
+            assert_eq!(
+                started_run_from_response(&answer).unwrap().runner_warning,
+                None,
+                "{answer}"
+            );
+        }
+    }
+
+    #[test]
+    fn host_frame_data_yields_the_paused_flag_or_nothing() {
+        assert_eq!(
+            parse_host_paused(
+                r#"{"paused": true, "paused_at": "2026-11-16T10:00:00Z", "paused_by": "tray", "reason": null}"#
+            ),
+            Some(true)
+        );
+        assert_eq!(
+            parse_host_paused(
+                r#"{"paused": false, "paused_at": null, "paused_by": null, "reason": null}"#
+            ),
+            Some(false)
+        );
+        for bad in [
+            "",
+            "not json",
+            "[]",
+            "{}",
+            r#"{"paused": "yes"}"#,
+            r#"{"paused": 1}"#,
+        ] {
+            assert_eq!(parse_host_paused(bad), None, "{bad:?}");
+        }
+    }
+
+    /// `event: host` on the wire: each well-formed frame reaches `on_host`
+    /// in arrival order (records before it fold first), a malformed one is
+    /// ignored, and none moves the cursor.
+    #[test]
+    fn host_frames_report_the_pause_and_never_move_the_cursor() {
+        let body = concat!(
+            "event: host\ndata: {\"paused\": true, \"paused_at\": \"t\", \"paused_by\": \"tray\", \"reason\": null}\n\n",
+            "id: 3\nevent: step\ndata: {\"cursor\": 3, \"record\": {\"step_id\": \"a\"}}\n\n",
+            "event: host\ndata: not json\n\n",
+            "event: host\ndata: {\"paused\": false, \"paused_at\": null, \"paused_by\": null, \"reason\": null}\n\n",
+            "event: done\ndata: {}\n\n",
+        );
+        let (url, _rx) = one_shot_server(body.as_bytes().to_vec(), "text/event-stream");
+        let c = GatewayClient::new(&url, None);
+        let seen = std::cell::RefCell::new(Vec::<String>::new());
+        let stop = Arc::new(AtomicBool::new(false));
+        let done = c
+            .stream_ledger_with_host(
+                "root",
+                2,
+                &stop,
+                |cur| seen.borrow_mut().push(format!("cursor {cur}")),
+                |recs| seen.borrow_mut().push(format!("records {}", recs.len())),
+                |_| panic!("no skipped records in this stream"),
+                |_| panic!("no live frames in this stream"),
+                |paused| seen.borrow_mut().push(format!("host paused={paused}")),
+            )
+            .expect("stream");
+        assert!(done);
+        assert_eq!(
+            seen.into_inner(),
+            vec![
+                "host paused=true",
+                "cursor 3",
+                "records 1",
+                "host paused=false",
+            ]
         );
     }
 

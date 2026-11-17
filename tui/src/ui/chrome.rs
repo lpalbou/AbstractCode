@@ -475,6 +475,19 @@ pub fn header(
         .build()
 }
 
+/// The strip while the whole gateway is paused and a turn waits on it.
+/// `queue_part` (empty, or "N queued …") rides along like on every line.
+pub(crate) fn gateway_paused_line(queue_part: &str) -> String {
+    let mut text = String::from(
+        "⏸ AbstractGateway is paused — your message waits until you resume it (menu-bar icon)",
+    );
+    if !queue_part.is_empty() {
+        text.push_str("  ·  ");
+        text.push_str(queue_part);
+    }
+    text
+}
+
 /// Activity strip: spinner + status + cycle + elapsed + token sparkline.
 /// `follow` is the transcript's tail-pin signal: while the user is
 /// scrolled UP into history the strip says so — the run appending (or
@@ -814,6 +827,25 @@ pub fn activity_strip(t: &TokenSet, store: Store, spin: Signal<u64>, follow: Sig
                         Point::new(rect.x + 1, rect.y),
                         &fitted,
                         t.text_faint,
+                        Rgba::TRANSPARENT,
+                    );
+                })
+                .build();
+        }
+
+        // The whole gateway is paused (its stream says so): the turn waits
+        // and nothing works, so no spinner and no running clock.
+        if store.gateway_paused.get() {
+            let text = gateway_paused_line(&queue_part);
+            let warn = t.warn;
+            return Element::new()
+                .style(LayoutStyle::line(1))
+                .draw(move |canvas, rect| {
+                    let fitted = abstracttui::text::truncate_ellipsis(&text, (rect.w - 2).max(4));
+                    canvas.print(
+                        Point::new(rect.x + 1, rect.y),
+                        &fitted,
+                        warn,
                         Rgba::TRANSPARENT,
                     );
                 })
@@ -1689,6 +1721,20 @@ pub fn prefix_fit(widths: &[usize], first_sep: usize, rest_sep: usize, avail: us
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_paused_gateway_line_says_the_message_waits_with_no_clock() {
+        let line = gateway_paused_line("");
+        assert_eq!(
+            line,
+            "⏸ AbstractGateway is paused — your message waits until you resume it (menu-bar icon)"
+        );
+        assert!(!line.contains("working"));
+        assert_eq!(
+            gateway_paused_line("2 queued"),
+            format!("{line}  ·  2 queued")
+        );
+    }
 
     #[test]
     fn ctx_meter_grades_against_the_declared_window_only() {

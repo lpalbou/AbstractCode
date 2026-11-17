@@ -155,6 +155,9 @@ pub fn observed_pose(store: Store) -> AvatarPose {
     store.fold.with(|f| {
         if f.pending_wait.is_some() {
             AvatarPose::Waiting
+        } else if store.phase.get() != Phase::Idle && store.gateway_paused.get() {
+            // The gateway is paused: the turn waits, it does not think.
+            AvatarPose::Waiting
         } else if f.tool_inflight_since.is_some() {
             AvatarPose::Working
         } else if store.phase.get() != Phase::Idle
