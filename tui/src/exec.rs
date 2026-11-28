@@ -240,10 +240,16 @@ pub fn resolve_approval(
     }
 }
 
-/// What `exec` says when the gateway rejects its credentials: the sign-in
-/// command and the flag, never an environment variable.
-pub const TOKEN_HINT: &str =
-    "token rejected — sign in with `abstractcode login --gateway-url <url> --token <token>`, or pass --token <token>";
+/// What `exec` says when the gateway rejects its credentials: which token
+/// was refused, in the words every surface prints (`signin::refused_why`:
+/// the variable that supplied it is named, as a fact), then the sign-in
+/// command and the flag. It never tells anyone to set a variable.
+pub fn token_hint(token_source: &crate::config::TokenSource) -> String {
+    format!(
+        "{} — sign in with `abstractcode login --gateway-url <url> --token <token>`, or pass --token <token>",
+        crate::signin::refused_why(token_source)
+    )
+}
 
 /// `exec` without `--workflow` whose SAVED pick (`bundle[:flow]`) no longer
 /// resolves: `choose_workflow` degrades it to the gateway default for the
@@ -431,7 +437,7 @@ pub fn run(args: &Args) -> i32 {
         Err(e) => {
             eprintln!("✗ catalog: {e}");
             if e.status == Some(401) || e.status == Some(403) {
-                eprintln!("  hint: {}", TOKEN_HINT);
+                eprintln!("  hint: {}", token_hint(&conn.token_source));
             }
             return 1;
         }
@@ -799,7 +805,7 @@ pub fn run(args: &Args) -> i32 {
         Err(e) => {
             eprintln!("✗ start: {e}");
             if e.status == Some(401) || e.status == Some(403) {
-                eprintln!("  hint: {}", TOKEN_HINT);
+                eprintln!("  hint: {}", token_hint(&conn.token_source));
             }
             return 1;
         }
@@ -1449,7 +1455,7 @@ fn print_item(item: &Item) {
 #[cfg(test)]
 mod tests {
     use super::{resolve_headless_ask, stopped_head, ASK_REFUSAL};
-    use super::{stale_saved_workflow_refusal, TOKEN_HINT};
+    use super::{stale_saved_workflow_refusal, token_hint};
     use crate::transcript::StopVerdict;
 
     /// Review S2: a stale SAVED pick refuses in `exec` (the interactive lane
@@ -1476,15 +1482,46 @@ mod tests {
         assert!(stale_saved_workflow_refusal(None, None, Some(&default)).is_none());
     }
 
-    /// Review S7: user-facing hints name the sign-in command and flag, never
-    /// an environment variable.
+    /// Review S7, then review F6: the hint names the sign-in command and the
+    /// flag; it names the variable whose token was REFUSED (a fact, the same
+    /// words as the launch, `doctor` and `login`), and only that one; it
+    /// never tells anyone to set, export or check a variable.
     #[test]
-    fn token_hint_names_no_environment_variable() {
-        assert!(TOKEN_HINT.contains("abstractcode login") && TOKEN_HINT.contains("--token"));
-        assert!(!TOKEN_HINT.contains("ABSTRACT"));
+    fn token_hint_names_only_the_refused_variable_and_never_asks_to_set_one() {
+        use crate::config::TokenSource;
+        for name in [
+            "ABSTRACTCODE_GATEWAY_TOKEN",
+            "ABSTRACTGATEWAY_AUTH_TOKEN",
+            "ABSTRACTFLOW_GATEWAY_AUTH_TOKEN",
+        ] {
+            let h = token_hint(&TokenSource::Env(name));
+            assert!(
+                h.starts_with(&format!(
+                    "the token in the environment variable {name} was refused — "
+                )),
+                "{h}"
+            );
+            assert_eq!(h.matches("ABSTRACT").count(), 1, "only {name}: {h}");
+        }
+        for source in [
+            TokenSource::Flag,
+            TokenSource::Login("/h/.abstractcode/gateway.json".into()),
+            TokenSource::None,
+        ] {
+            let h = token_hint(&source);
+            assert!(
+                h.contains("abstractcode login") && h.contains("--token"),
+                "{h}"
+            );
+            assert!(!h.contains("ABSTRACT"), "{source:?}: {h}");
+        }
         let src = include_str!("exec.rs");
-        let needle = ["check ", "ABSTRACTGATEWAY_AUTH_TOKEN"].concat();
-        assert!(!src.contains(&needle));
+        for verb in ["check ", "set ", "export "] {
+            for name in ["ABSTRACTGATEWAY_AUTH_TOKEN", "ABSTRACTCODE_GATEWAY_TOKEN"] {
+                let needle = [verb, name].concat();
+                assert!(!src.contains(&needle), "{needle}");
+            }
+        }
     }
 
     fn worded(label: &str) -> StopVerdict {

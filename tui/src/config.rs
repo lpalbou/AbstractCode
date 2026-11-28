@@ -1,7 +1,16 @@
 //! Connection + preference resolution.
 //!
-//! Connection precedence, resolved in one place: explicit flag > env > login
-//! store > default. Env beats the store deliberately (unix convention);
+//! Connection precedence, resolved in one place.
+//! - The gateway URL: `--gateway-url`, then its environment alias, then the
+//!   saved sign-in, then the local gateway pointer, then the default
+//!   ([`resolve_gateway_url`]).
+//! - The token: `--token`, then `ABSTRACTCODE_GATEWAY_TOKEN` (a token handed
+//!   to this launch), then the saved sign-in — only when the URL in force is
+//!   the one it was saved for — then `ABSTRACTGATEWAY_AUTH_TOKEN` /
+//!   `ABSTRACTFLOW_GATEWAY_AUTH_TOKEN` (a token variable left in the shell),
+//!   then none ([`resolve_gateway_token`]). `login` reads all three
+//!   variables before the saved sign-in ([`resolve_login_token`]).
+//!
 //! `abstractcode doctor` prints WHICH source won, which is the antidote to
 //! silently-swapped principals from a stale export.
 
@@ -56,6 +65,8 @@ impl Resolved {
 pub struct Connection {
     pub base_url: String,
     pub token: Option<String>,
+    /// Where `token` came from: a refused token is named by its source.
+    pub token_source: TokenSource,
     /// Shown once at launch (an ignored gateway pointer).
     pub warning: Option<String>,
     /// The URL `abstractcode login` would save ([`Resolved::url_to_save`]):
@@ -163,6 +174,17 @@ pub fn resolve_gateway_url(explicit: Option<&str>) -> Resolved {
 
 /// `resolve_gateway_url` with an explicit home (tests).
 pub fn resolve_gateway_url_in(explicit: Option<&str>, home: &std::path::Path) -> Resolved {
+    resolve_gateway_url_with(explicit, home, &login_store_path(), &trimmed_env)
+}
+
+/// [`resolve_gateway_url`] over an explicit home, login store and
+/// environment (tests).
+pub(crate) fn resolve_gateway_url_with(
+    explicit: Option<&str>,
+    home: &std::path::Path,
+    login_store: &std::path::Path,
+    env: &dyn Fn(&str) -> Option<String>,
+) -> Resolved {
     let done = |value: &str, source: String, origin: UrlOrigin| Resolved {
         value: value.trim().trim_end_matches('/').to_string(),
         source,
@@ -179,16 +201,16 @@ pub fn resolve_gateway_url_in(explicit: Option<&str>, home: &std::path::Path) ->
         "ABSTRACTFLOW_GATEWAY_URL",
         "ABSTRACTGATEWAY_URL",
     ] {
-        if let Some(v) = trimmed_env(name) {
+        if let Some(v) = env(name) {
             return done(&v, format!("env {name}"), UrlOrigin::Env);
         }
     }
-    let store = read_json_file(&login_store_path());
-    let saved = store_string(&store, "base_url").map(|v| v.trim_end_matches('/').to_string());
+    let store = read_json_file(&login_store.to_path_buf());
+    let saved = saved_url(&store);
     if let Some(v) = saved.as_deref().filter(|v| *v != DEFAULT_GATEWAY_URL) {
         return done(
             v,
-            format!("login ({})", login_store_path().display()),
+            format!("login ({})", login_store.display()),
             UrlOrigin::Login,
         );
     }
@@ -207,7 +229,7 @@ pub fn resolve_gateway_url_in(explicit: Option<&str>, home: &std::path::Path) ->
     let mut r = match saved {
         Some(v) => done(
             &v,
-            format!("login ({})", login_store_path().display()),
+            format!("login ({})", login_store.display()),
             UrlOrigin::Login,
         ),
         None => done(DEFAULT_GATEWAY_URL, "default".into(), UrlOrigin::Default),
@@ -216,37 +238,168 @@ pub fn resolve_gateway_url_in(explicit: Option<&str>, home: &std::path::Path) ->
     r
 }
 
-/// Resolve the gateway auth token -> (token or None, source label).
-pub fn resolve_gateway_token(explicit: Option<&str>) -> (Option<String>, String) {
-    if let Some(e) = explicit {
-        let t = e.trim();
-        if !t.is_empty() {
-            return (Some(t.to_string()), "flag".into());
+/// The saved sign-in's URL, normalised as the resolver normalises every URL
+/// (trimmed, no trailing slash).
+fn saved_url(store: &Option<Value>) -> Option<String> {
+    store_string(store, "base_url").map(|v| v.trim_end_matches('/').to_string())
+}
+
+/// A token handed to this launch: the gateway's "Open in Terminal" launcher
+/// and the installer set it for one process.
+pub(crate) const HANDED_TOKEN_ENV: &str = "ABSTRACTCODE_GATEWAY_TOKEN";
+
+/// A token variable left in the shell (the gateway's names; ambient,
+/// legacy; first set wins).
+const AMBIENT_TOKEN_ENV_VARS: [&str; 2] = [
+    "ABSTRACTGATEWAY_AUTH_TOKEN",
+    "ABSTRACTFLOW_GATEWAY_AUTH_TOKEN",
+];
+
+/// Every environment alias of `--token`, in the order `login` reads them.
+const TOKEN_ENV_VARS: [&str; 3] = [
+    HANDED_TOKEN_ENV,
+    AMBIENT_TOKEN_ENV_VARS[0],
+    AMBIENT_TOKEN_ENV_VARS[1],
+];
+
+/// Where the token in force came from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TokenSource {
+    /// `--token`.
+    Flag,
+    /// The saved sign-in written by `abstractcode login` (its path).
+    Login(PathBuf),
+    /// A legacy environment variable (its name).
+    Env(&'static str),
+    /// No token.
+    None,
+}
+
+impl TokenSource {
+    /// The label `doctor` prints: `flag`, `login (<path>)`, `env <NAME>`,
+    /// `none`.
+    pub fn label(&self) -> String {
+        match self {
+            TokenSource::Flag => "flag".into(),
+            TokenSource::Login(path) => format!("login ({})", path.display()),
+            TokenSource::Env(name) => format!("env {name}"),
+            TokenSource::None => "none".into(),
         }
     }
-    for name in [
-        "ABSTRACTCODE_GATEWAY_TOKEN",
-        "ABSTRACTGATEWAY_AUTH_TOKEN",
-        "ABSTRACTFLOW_GATEWAY_AUTH_TOKEN",
-    ] {
-        if let Some(v) = trimmed_env(name) {
-            return (Some(v), format!("env {name}"));
+}
+
+/// The saved sign-in's token, only when the URL in force is the one it was
+/// saved for: a saved token is never sent to another gateway.
+///
+/// - The store holds a URL: the URL in force must equal it.
+/// - The store holds no URL (the installer's shape: it signs this computer's
+///   gateway in and keeps following the pointer), or holds
+///   `http://127.0.0.1:8080`, the old built-in default the pointer replaces
+///   (see [`resolve_gateway_url`]): the URL in force must come from the
+///   pointer, the default or the store, never from a flag or the
+///   environment (unless it equals the stored URL).
+///
+/// URLs are compared as text after the resolver's own normalisation
+/// (trimmed, no trailing slash) and nothing else: `http://localhost:8080`
+/// and `http://127.0.0.1:8080` differ, as do two spellings of one host.
+fn saved_token_for(url: &Resolved, login_store: &std::path::Path) -> Option<String> {
+    let store = read_json_file(&login_store.to_path_buf());
+    let token = store_string(&store, "token")?;
+    let applies = match saved_url(&store) {
+        Some(saved) if url.value == saved => true,
+        Some(saved) if saved != DEFAULT_GATEWAY_URL => false,
+        _ => matches!(
+            url.origin,
+            UrlOrigin::Pointer | UrlOrigin::Default | UrlOrigin::Login
+        ),
+    };
+    applies.then_some(token)
+}
+
+/// Resolve the gateway auth token for `url`, the URL in force ->
+/// (token or None, where it came from).
+///
+/// `--token`, then `ABSTRACTCODE_GATEWAY_TOKEN` (a token handed to this
+/// launch), then the saved sign-in (`abstractcode login`) when it was saved
+/// for this URL ([`saved_token_for`]), then `ABSTRACTGATEWAY_AUTH_TOKEN` /
+/// `ABSTRACTFLOW_GATEWAY_AUTH_TOKEN` (a token variable left in the shell:
+/// ambient, legacy), then none. A token variable left in the shell never
+/// overrides a saved sign-in, and a saved sign-in never goes to another
+/// gateway.
+pub fn resolve_gateway_token(
+    explicit: Option<&str>,
+    url: &Resolved,
+) -> (Option<String>, TokenSource) {
+    resolve_gateway_token_from(explicit, url, &login_store_path(), &trimmed_env)
+}
+
+/// [`resolve_gateway_token`] over an explicit login store and environment
+/// (tests).
+pub(crate) fn resolve_gateway_token_from(
+    explicit: Option<&str>,
+    url: &Resolved,
+    login_store: &std::path::Path,
+    env: &dyn Fn(&str) -> Option<String>,
+) -> (Option<String>, TokenSource) {
+    if let Some(t) = explicit.map(str::trim).filter(|t| !t.is_empty()) {
+        return (Some(t.to_string()), TokenSource::Flag);
+    }
+    if let Some(v) = env(HANDED_TOKEN_ENV) {
+        return (Some(v), TokenSource::Env(HANDED_TOKEN_ENV));
+    }
+    if let Some(v) = saved_token_for(url, login_store) {
+        return (Some(v), TokenSource::Login(login_store.to_path_buf()));
+    }
+    for name in AMBIENT_TOKEN_ENV_VARS {
+        if let Some(v) = env(name) {
+            return (Some(v), TokenSource::Env(name));
         }
     }
-    let store = read_json_file(&login_store_path());
-    if let Some(v) = store_string(&store, "token") {
-        return (Some(v), format!("login ({})", login_store_path().display()));
+    (None, TokenSource::None)
+}
+
+/// The token `abstractcode login` verifies against `url` and saves ->
+/// (token or None, where it came from): the flag, then the environment
+/// (all three variables), then the saved sign-in (verified again) when it
+/// was saved for this URL, then none. `login` WRITES the saved sign-in, so a
+/// token it is handed replaces it: the installer hands the admin token
+/// through `ABSTRACTCODE_GATEWAY_TOKEN` and must be able to replace a stale
+/// one. The saved token is never verified against, nor saved under, another
+/// gateway's URL.
+pub fn resolve_login_token(
+    explicit: Option<&str>,
+    url: &Resolved,
+) -> (Option<String>, TokenSource) {
+    resolve_login_token_from(explicit, url, &login_store_path(), &trimmed_env)
+}
+
+/// [`resolve_login_token`] over an explicit login store and environment
+/// (tests).
+pub(crate) fn resolve_login_token_from(
+    explicit: Option<&str>,
+    url: &Resolved,
+    login_store: &std::path::Path,
+    env: &dyn Fn(&str) -> Option<String>,
+) -> (Option<String>, TokenSource) {
+    if let Some(t) = explicit.map(str::trim).filter(|t| !t.is_empty()) {
+        return (Some(t.to_string()), TokenSource::Flag);
     }
-    (None, "none".into())
+    for name in TOKEN_ENV_VARS {
+        if let Some(v) = env(name) {
+            return (Some(v), TokenSource::Env(name));
+        }
+    }
+    resolve_gateway_token_from(None, url, login_store, &|_| None)
 }
 
 pub fn resolve_connection(url_flag: Option<&str>, token_flag: Option<&str>) -> Connection {
     let url = resolve_gateway_url(url_flag);
-    let (token, _token_source) = resolve_gateway_token(token_flag);
+    let (token, token_source) = resolve_gateway_token(token_flag, &url);
     Connection {
         url_to_save: url.url_to_save().map(str::to_string),
         base_url: url.value,
         token,
+        token_source,
         warning: url.warning,
     }
 }
@@ -1436,5 +1589,314 @@ mod tests {
         both.bundle_id = Some("basic-agent".into());
         assert_eq!(both.workflow_preference(), (None, None));
         let _ = fs::remove_dir_all(dir);
+    }
+
+    /// A scratch HOME (`<tmp>/acode-token-order-<pid>-<tag>`) whose login
+    /// store holds `saved` = (base_url, token) when given. Returns the store.
+    fn scratch_store(tag: &str, saved: Option<(Option<&str>, &str)>) -> PathBuf {
+        let home =
+            std::env::temp_dir().join(format!("acode-token-order-{}-{tag}", std::process::id()));
+        let _ = fs::remove_dir_all(&home);
+        fs::create_dir_all(&home).unwrap();
+        let store = home.join(".abstractcode").join("gateway.json");
+        if let Some((url, token)) = saved {
+            write_login_to(&store, url, Some(token)).unwrap();
+        }
+        store
+    }
+
+    fn scratch_home(store: &std::path::Path) -> PathBuf {
+        store.parent().unwrap().parent().unwrap().to_path_buf()
+    }
+
+    /// The environment of a test: only `vars` are set.
+    fn env_of(vars: &[(&str, &str)]) -> impl Fn(&str) -> Option<String> {
+        let vars: Vec<(String, String)> = vars
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect();
+        move |name: &str| vars.iter().find(|(k, _)| k == name).map(|(_, v)| v.clone())
+    }
+
+    /// The URL and the token, resolved as a launch resolves them, over a
+    /// scratch home and an injected environment.
+    fn launch_resolve(
+        url_flag: Option<&str>,
+        token_flag: Option<&str>,
+        store: &std::path::Path,
+        env: &dyn Fn(&str) -> Option<String>,
+    ) -> (Resolved, Option<String>, TokenSource) {
+        let url = resolve_gateway_url_with(url_flag, &scratch_home(store), store, env);
+        let (token, source) = resolve_gateway_token_from(token_flag, &url, store, env);
+        (url, token, source)
+    }
+
+    /// A URL as the resolver would hand it over (no file needed).
+    fn resolved(value: &str, origin: UrlOrigin) -> Resolved {
+        Resolved {
+            value: value.into(),
+            source: "test".into(),
+            origin,
+            warning: None,
+        }
+    }
+
+    #[test]
+    fn the_token_flag_wins_over_the_saved_sign_in_and_the_environment() {
+        let store = scratch_store("flag", Some((None, "agw_saved")));
+        let env = env_of(&[
+            ("ABSTRACTCODE_GATEWAY_TOKEN", "agtui_handed"),
+            ("ABSTRACTGATEWAY_AUTH_TOKEN", "agw_env"),
+        ]);
+        let (_, token, source) = launch_resolve(None, Some(" agw_flag "), &store, &env);
+        assert_eq!(
+            (token, source),
+            (Some("agw_flag".into()), TokenSource::Flag)
+        );
+        let _ = fs::remove_dir_all(scratch_home(&store));
+    }
+
+    /// The operator's stale `ABSTRACTGATEWAY_AUTH_TOKEN` export overrode a
+    /// valid saved sign-in (HTTP 401 at launch): the saved sign-in now wins
+    /// over each of the two gateway-named variables left in the shell.
+    #[test]
+    fn the_saved_sign_in_wins_over_each_token_variable_left_in_the_shell() {
+        let store = scratch_store("saved", Some((None, "agw_saved")));
+        for name in AMBIENT_TOKEN_ENV_VARS {
+            let env = env_of(&[(name, "agw_stale")]);
+            let (url, token, source) = launch_resolve(None, None, &store, &env);
+            assert_eq!(url.origin, UrlOrigin::Default, "{name}");
+            assert_eq!(
+                (token, source),
+                (Some("agw_saved".into()), TokenSource::Login(store.clone())),
+                "{name}"
+            );
+        }
+        let _ = fs::remove_dir_all(scratch_home(&store));
+    }
+
+    /// "Open in Terminal" with a stale saved sign-in: the gateway's launcher
+    /// hands this launch its token in `ABSTRACTCODE_GATEWAY_TOKEN` (and its
+    /// URL in `ABSTRACTCODE_GATEWAY_URL`), which win over the saved sign-in
+    /// and over a variable left in the shell, whatever the URL.
+    #[test]
+    fn open_in_terminal_with_a_stale_saved_sign_in_uses_the_handed_token() {
+        let store = scratch_store("handed", Some((None, "agw_stale_saved")));
+        let env = env_of(&[
+            ("ABSTRACTCODE_GATEWAY_TOKEN", "agtui_handed"),
+            ("ABSTRACTCODE_GATEWAY_URL", "http://127.0.0.1:8081"),
+            ("ABSTRACTGATEWAY_AUTH_TOKEN", "agw_shell"),
+        ]);
+        let (url, token, source) = launch_resolve(None, None, &store, &env);
+        assert_eq!(url.origin, UrlOrigin::Env);
+        assert_eq!(
+            (token, source),
+            (
+                Some("agtui_handed".into()),
+                TokenSource::Env("ABSTRACTCODE_GATEWAY_TOKEN")
+            )
+        );
+        for u in [
+            resolved("http://gw.example:9000", UrlOrigin::Flag),
+            resolved("http://127.0.0.1:8080", UrlOrigin::Default),
+        ] {
+            let env = env_of(&[("ABSTRACTCODE_GATEWAY_TOKEN", "agtui_handed")]);
+            assert_eq!(
+                resolve_gateway_token_from(None, &u, &store, &env)
+                    .0
+                    .as_deref(),
+                Some("agtui_handed"),
+                "{}",
+                u.value
+            );
+        }
+        let _ = fs::remove_dir_all(scratch_home(&store));
+    }
+
+    /// Review F1: the saved sign-in (token only, the installer's shape) is
+    /// for this computer's gateway. A URL from the environment is another
+    /// gateway: the saved token is not sent there, the shell's token is.
+    #[test]
+    fn a_saved_token_never_goes_to_a_url_from_the_environment() {
+        let store = scratch_store("env-url", Some((None, "agw_saved_a")));
+        let env = env_of(&[
+            ("ABSTRACTGATEWAY_URL", "http://gw-b.example:9000"),
+            ("ABSTRACTGATEWAY_AUTH_TOKEN", "agw_b"),
+        ]);
+        let (url, token, source) = launch_resolve(None, None, &store, &env);
+        assert_eq!(url.value, "http://gw-b.example:9000");
+        assert_eq!(
+            (token, source),
+            (
+                Some("agw_b".into()),
+                TokenSource::Env("ABSTRACTGATEWAY_AUTH_TOKEN")
+            )
+        );
+        // No shell token: none at all, never the saved one.
+        let env = env_of(&[("ABSTRACTGATEWAY_URL", "http://gw-b.example:9000")]);
+        let (_, token, source) = launch_resolve(None, None, &store, &env);
+        assert_eq!((token, source), (None, TokenSource::None));
+        let _ = fs::remove_dir_all(scratch_home(&store));
+    }
+
+    /// A sign-in saved WITH a URL goes to that URL only: a flag naming
+    /// another one sends nothing; the stored URL (or the same text given
+    /// again, trailing slash aside) gets the saved token. Text comparison
+    /// only: `localhost` is not `127.0.0.1`.
+    #[test]
+    fn a_saved_token_goes_only_to_the_url_it_was_saved_for() {
+        let store = scratch_store(
+            "saved-url",
+            Some((Some("http://gw-a.example:9000/"), "agw_a")),
+        );
+        let none = env_of(&[]);
+        let (_, token, source) =
+            launch_resolve(Some("http://gw-b.example:9000"), None, &store, &none);
+        assert_eq!((token, source), (None, TokenSource::None));
+        let (url, token, source) = launch_resolve(None, None, &store, &none);
+        assert_eq!(url.origin, UrlOrigin::Login);
+        assert_eq!(
+            (token, source),
+            (Some("agw_a".into()), TokenSource::Login(store.clone()))
+        );
+        let (_, token, _) =
+            launch_resolve(Some(" http://gw-a.example:9000/ "), None, &store, &none);
+        assert_eq!(token.as_deref(), Some("agw_a"));
+
+        let local = scratch_store(
+            "saved-local",
+            Some((Some("http://127.0.0.1:9100"), "agw_l")),
+        );
+        let (_, token, _) = launch_resolve(Some("http://localhost:9100"), None, &local, &none);
+        assert_eq!(token, None, "localhost is not 127.0.0.1 as text");
+        let _ = fs::remove_dir_all(scratch_home(&store));
+        let _ = fs::remove_dir_all(scratch_home(&local));
+    }
+
+    /// A token-only sign-in follows this computer's gateway: the pointer's
+    /// URL and the default get it; a flag URL does not.
+    #[test]
+    fn a_token_only_sign_in_goes_to_the_pointer_and_the_default() {
+        let store = scratch_store("pointer", Some((None, "agw_a")));
+        let home = scratch_home(&store);
+        let none = env_of(&[]);
+        let (url, token, _) = launch_resolve(None, None, &store, &none);
+        assert_eq!(
+            (url.origin, token.as_deref()),
+            (UrlOrigin::Default, Some("agw_a"))
+        );
+
+        let pointer = crate::gateway_pointer::pointer_path(&home);
+        fs::create_dir_all(pointer.parent().unwrap()).unwrap();
+        fs::write(&pointer, r#"{"schema":1,"url":"http://127.0.0.1:8123"}"#).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&pointer, fs::Permissions::from_mode(0o600)).unwrap();
+        }
+        let (url, token, _) = launch_resolve(None, None, &store, &none);
+        assert_eq!(url.origin, UrlOrigin::Pointer, "{url:?}");
+        assert_eq!(token.as_deref(), Some("agw_a"));
+
+        let (_, token, _) = launch_resolve(Some("http://127.0.0.1:8123"), None, &store, &none);
+        assert_eq!(token, None, "a flag URL never gets a token-only sign-in");
+        let _ = fs::remove_dir_all(home);
+    }
+
+    /// A sign-in saved with the old built-in default URL gives way to the
+    /// pointer (resolve_gateway_url): its token follows it there.
+    #[test]
+    fn a_sign_in_saved_with_the_old_default_follows_the_pointer() {
+        let store = scratch_store("old-default", Some((Some(DEFAULT_GATEWAY_URL), "agw_a")));
+        let ptr = resolved("http://127.0.0.1:8123", UrlOrigin::Pointer);
+        assert_eq!(
+            resolve_gateway_token_from(None, &ptr, &store, &env_of(&[]))
+                .0
+                .as_deref(),
+            Some("agw_a")
+        );
+        let flag = resolved("http://127.0.0.1:8123", UrlOrigin::Flag);
+        assert_eq!(
+            resolve_gateway_token_from(None, &flag, &store, &env_of(&[])).0,
+            None
+        );
+        let _ = fs::remove_dir_all(scratch_home(&store));
+    }
+
+    #[test]
+    fn a_token_variable_is_used_when_there_is_no_saved_sign_in() {
+        let store = scratch_store("env", None);
+        for name in TOKEN_ENV_VARS {
+            let env = env_of(&[(name, "agw_env")]);
+            let (_, token, source) = launch_resolve(None, None, &store, &env);
+            assert_eq!(
+                (token, source),
+                (Some("agw_env".into()), TokenSource::Env(name)),
+                "{name}"
+            );
+        }
+        assert_eq!(
+            TokenSource::Env("ABSTRACTGATEWAY_AUTH_TOKEN").label(),
+            "env ABSTRACTGATEWAY_AUTH_TOKEN",
+            "doctor's label is unchanged"
+        );
+        let _ = fs::remove_dir_all(scratch_home(&store));
+    }
+
+    /// `login` saves what it is handed: a token in ANY of the three
+    /// variables replaces a stale saved sign-in (the installer's
+    /// `ABSTRACTCODE_GATEWAY_TOKEN=… abstractcode login`; review F2: a
+    /// gateway-named variable too), and the flag still wins.
+    #[test]
+    fn login_takes_the_token_it_is_handed_over_the_saved_one() {
+        let store = scratch_store("login", Some((None, "agw_stale_saved")));
+        let here = resolved(DEFAULT_GATEWAY_URL, UrlOrigin::Default);
+        for name in TOKEN_ENV_VARS {
+            let env = env_of(&[(name, "agw_handed")]);
+            assert_eq!(
+                resolve_login_token_from(None, &here, &store, &env),
+                (Some("agw_handed".into()), TokenSource::Env(name)),
+                "{name}"
+            );
+        }
+        let env = env_of(&[("ABSTRACTCODE_GATEWAY_TOKEN", "agw_handed")]);
+        assert_eq!(
+            resolve_login_token_from(Some("agw_flag"), &here, &store, &env),
+            (Some("agw_flag".into()), TokenSource::Flag)
+        );
+        assert_eq!(
+            resolve_login_token_from(None, &here, &store, &env_of(&[])),
+            (
+                Some("agw_stale_saved".into()),
+                TokenSource::Login(store.clone())
+            ),
+            "nothing handed: the saved sign-in is verified again"
+        );
+        let _ = fs::remove_dir_all(scratch_home(&store));
+    }
+
+    /// Review F1 for `login`: with nothing handed, the saved token is never
+    /// verified against (and so never saved under) another gateway's URL,
+    /// e.g. one inherited from a shell URL variable.
+    #[test]
+    fn login_never_carries_the_saved_token_to_another_url() {
+        let store = scratch_store("login-url", Some((None, "agw_a")));
+        let env = env_of(&[("ABSTRACTGATEWAY_URL", "http://gw-b.example:9000")]);
+        let u = resolve_gateway_url_with(None, &scratch_home(&store), &store, &env);
+        assert_eq!(u.origin, UrlOrigin::Env);
+        assert_eq!(
+            resolve_login_token_from(None, &u, &store, &env),
+            (None, TokenSource::None)
+        );
+        let _ = fs::remove_dir_all(scratch_home(&store));
+    }
+
+    #[test]
+    fn no_flag_no_saved_sign_in_no_variable_is_no_token() {
+        let store = scratch_store("none", None);
+        let (_, token, source) = launch_resolve(None, None, &store, &env_of(&[]));
+        assert_eq!((token, source), (None, TokenSource::None));
+        assert_eq!(TokenSource::None.label(), "none");
+        let _ = fs::remove_dir_all(scratch_home(&store));
     }
 }

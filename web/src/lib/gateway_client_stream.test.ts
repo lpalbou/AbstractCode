@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { LlmDeltaEvent } from "@abstractframework/panel-chat";
-import { GatewayClient } from "./gateway_client";
+import { GatewayClient, hostPausedFromSse } from "./gateway_client";
 import type { LedgerStreamEvent } from "./types";
 
 // Fake gateway SSE for `GET /runs/{id}/ledger/stream`: ledger `step` frames
@@ -139,5 +139,27 @@ describe("ledger stream: live reply frames", () => {
     const { steps, deltas } = await run(wire + deltaFrame("llm.delta", "{not json"), false);
     expect(steps.map((s) => s.cursor)).toEqual([4, 5]);
     expect(deltas).toEqual([]);
+  });
+});
+
+describe("ledger stream: gateway pause (event: host)", () => {
+  const host = (paused: boolean) =>
+    deltaFrame("host", { paused, paused_at: paused ? "2026-11-16T10:00:00Z" : null, paused_by: paused ? "tray" : null, reason: null });
+
+  it("sends each host frame's paused flag to on_host, in order, and never to on_step", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => sseResponse(chop(host(true) + stepFrame(4) + deltaFrame("host", "{not json") + deltaFrame("host", { paused: "yes" }) + host(false)))));
+    const steps: LedgerStreamEvent[] = [];
+    const seen: boolean[] = [];
+    const client = new GatewayClient({ base_url: "" });
+    await client.stream_ledger(RUN, { after: 3, on_step: (ev) => steps.push(ev), on_host: (paused) => seen.push(paused) });
+    expect(seen).toEqual([true, false]);
+    expect(steps.map((s) => s.cursor)).toEqual([4]);
+  });
+
+  it("reads the flag only from a host frame with a boolean paused", () => {
+    expect(hostPausedFromSse("host", JSON.stringify({ paused: true }))).toBe(true);
+    expect(hostPausedFromSse("host", JSON.stringify({ paused: false }))).toBe(false);
+    expect(hostPausedFromSse("step", JSON.stringify({ paused: true }))).toBeNull();
+    for (const bad of ["", "nope", "null", "[]", "{}", '{"paused":1}']) expect(hostPausedFromSse("host", bad)).toBeNull();
   });
 });

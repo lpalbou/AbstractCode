@@ -78,6 +78,23 @@ async function _throw_http(resp: Response, label: string): Promise<never> {
   throw new GatewayHttpError(`${label}: ${body_text}`, { status: resp.status, retry_after_s: _retry_after_s(resp), body_text });
 }
 
+/**
+ * The gateway's pause state from an SSE frame: `paused` of an `event: host`
+ * frame (`{paused, paused_at, paused_by, reason}`, sent by a run's ledger and
+ * view streams when they open while the gateway is paused and on every
+ * change). `null` for any other frame, or a host frame without a boolean
+ * `paused` (ignored).
+ */
+export function hostPausedFromSse(event: string, data: string): boolean | null {
+  if (event !== "host") return null;
+  try {
+    const parsed = JSON.parse(data) as { paused?: unknown } | null;
+    return typeof parsed?.paused === "boolean" ? parsed.paused : null;
+  } catch {
+    return null;
+  }
+}
+
 export class GatewayClient {
   private _cfg: GatewayClientConfig;
 
@@ -198,9 +215,11 @@ export class GatewayClient {
    * the caller resumes from. A malformed delta frame is handed to
    * `on_delta_error` (required with `on_delta`) and skipped: the optional
    * live lane never ends the ledger stream. Without `on_delta`, delta frames
-   * are ignored, as they were before live replies existed.
+   * are ignored, as they were before live replies existed. `event: host`
+   * frames (the gateway's pause state, no `id:`) go to `on_host` with their
+   * `paused` flag; a malformed one is ignored.
    */
-  async stream_ledger(run_id: string, opts: { after: number; on_step: (ev: LedgerStreamEvent) => void; signal?: AbortSignal; on_open?: () => void; on_delta?: (ev: LlmDeltaEvent, frame?: { author: ChatAuthor | null }) => void; on_delta_error?: (error: Error, frame: { event: string; data: string }) => void }): Promise<void> {
+  async stream_ledger(run_id: string, opts: { after: number; on_step: (ev: LedgerStreamEvent) => void; signal?: AbortSignal; on_open?: () => void; on_delta?: (ev: LlmDeltaEvent, frame?: { author: ChatAuthor | null }) => void; on_delta_error?: (error: Error, frame: { event: string; data: string }) => void; on_host?: (paused: boolean) => void }): Promise<void> {
     const rid = String(run_id || "").trim();
     if (!rid) throw new Error("stream_ledger: run_id is required");
     if (opts.on_delta && !opts.on_delta_error)
@@ -225,11 +244,17 @@ export class GatewayClient {
 
     const on_delta = opts.on_delta;
     const on_delta_error = opts.on_delta_error;
+    const on_host = opts.on_host;
     while (true) {
       const { value, done } = await reader.read();
       if (done) return;
       const text = decoder.decode(value, { stream: true });
       parser.push(text, (ev) => {
+        if (ev.event === "host") {
+          const paused = hostPausedFromSse(ev.event, ev.data ?? "");
+          if (paused !== null) on_host?.(paused);
+          return;
+        }
         if (on_delta && on_delta_error) {
           const event = ev.event || "message";
           const data = ev.data ?? "";

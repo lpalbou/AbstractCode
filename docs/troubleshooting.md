@@ -24,6 +24,12 @@ file was ignored, which is usually the answer when a saved value is shadowing
 the one you expect. `abstractcode login` saves a URL only when you give one
 (`--gateway-url` or the environment); a login taken from the pointer saves the
 token alone, so the client keeps following the gateway to a new port.
+The token resolves as `--token`, then `ABSTRACTCODE_GATEWAY_TOKEN` (a token
+handed to this launch, as "Open in Terminal" does), then the login store, then
+`ABSTRACTGATEWAY_AUTH_TOKEN` / `ABSTRACTFLOW_GATEWAY_AUTH_TOKEN`, so a token
+variable left in the shell never overrides a saved login. The saved token goes
+only to the gateway it was saved for: a URL from `--gateway-url` or the
+environment that differs from the saved one gets no saved token.
 
 **The microphone button is off and says "This page is loaded over http, so voice and camera is unavailable".**
 You opened AbstractCode Web from another computer at a plain http address
@@ -36,7 +42,8 @@ computer. See [Opening the app from another computer over http](web.md#opening-t
 **`not signed in to <gateway>` at launch, or "not signed in" in the app.**
 The gateway is running and reachable but refuses this client's credential:
 none is saved, it was rotated, or it was a one-use sign-in from the gateway
-that ended when the gateway restarted. On the gateway's computer, run
+that ended when the gateway restarted. When the message names an environment
+variable, the token in that variable was refused. On the gateway's computer, run
 `abstractgateway apps tui-command code` and then the line it prints (opens
 the app signed in, no token handled), or save a token once with
 `abstractcode login --token <value>`

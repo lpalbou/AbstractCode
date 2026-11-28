@@ -29,9 +29,16 @@ abstractcode login --gateway-url http://127.0.0.1:8080 --token <your-token>
 `login` takes the URL and token from flags or environment (it never prompts),
 verifies them against `GET /api/gateway/ping`, and only then saves them to
 `~/.abstractcode/gateway.json` (mode 0600 on unix).
-Environment variables (`ABSTRACTCODE_GATEWAY_URL`,
-`ABSTRACTCODE_GATEWAY_TOKEN`, or the `ABSTRACTGATEWAY_*` equivalents)
-override the store when set.
+A URL in the environment (`ABSTRACTCODE_GATEWAY_URL`, or the
+`ABSTRACTGATEWAY_*` equivalent) overrides the stored URL when set. For the
+token: `--token`, then `ABSTRACTCODE_GATEWAY_TOKEN` (a token handed to this
+launch, as the gateway's "Open in Terminal" does), then the store, then
+`ABSTRACTGATEWAY_AUTH_TOKEN` / `ABSTRACTFLOW_GATEWAY_AUTH_TOKEN` (a token
+variable left in the shell), so a forgotten export never overrides the store.
+The stored token goes only to the gateway it was saved for: the stored URL,
+or, when none is stored, this computer's gateway (the pointer's URL or the
+default), never a URL given by a flag or the environment. `login` reads all
+three variables before the store, so a token in any of them replaces it.
 
 Check the connection end to end:
 
@@ -230,6 +237,11 @@ scrolling, line-numbered view for text documents, the picture for PNG
 and JPEG. **`/attach preview <path>`** works on any file, staged or not;
 inside the pending manager, `p` (or `Enter`) previews the chip under the
 cursor and `x` removes it.
+
+A picture in the conversation opens the same way: **click the picture**
+(or its title) and it fills the terminal, drawn as large as it fits.
+That covers the image a sent attachment shows and a picture a run
+produced. `Esc` or `Enter` closes it.
 
 Chips upload at SEND time and ride the run as `context.attachments`.
 Text-like files inline straight into the model's context (up to 120 KB

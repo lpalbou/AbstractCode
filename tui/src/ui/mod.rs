@@ -897,6 +897,7 @@ pub fn root(cx: Scope, store: Store, ctx: UiCtx, actions: &abstracttui::app::Act
                         &ctx,
                         transcript_view::pane(
                             scx,
+                            cx,
                             &t,
                             store,
                             &ctx,

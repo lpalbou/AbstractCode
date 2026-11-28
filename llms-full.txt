@@ -655,7 +655,11 @@ integration:
 Configuration resolves in a fixed order — explicit flag, then its legacy
 environment alias, then the login store at `~/.abstractcode/gateway.json`, then
 the local gateway pointer `~/.abstractframework/gateway.json`, then the default
-`http://127.0.0.1:8080`. `doctor` prints which source won. `login` saves a
+`http://127.0.0.1:8080`. The token resolves as `--token`, then
+`ABSTRACTCODE_GATEWAY_TOKEN` (a token handed to this launch), then the login
+store, only for the URL it was saved for (with no stored URL, only for the
+pointer's or the default URL), then `ABSTRACTGATEWAY_AUTH_TOKEN` /
+`ABSTRACTFLOW_GATEWAY_AUTH_TOKEN` (a token variable left in the shell). `doctor` prints which source won. `login` saves a
 gateway URL only when you give one (flag or environment), so a login never
 stops the client following the pointer.
 
@@ -1402,6 +1406,12 @@ file was ignored, which is usually the answer when a saved value is shadowing
 the one you expect. `abstractcode login` saves a URL only when you give one
 (`--gateway-url` or the environment); a login taken from the pointer saves the
 token alone, so the client keeps following the gateway to a new port.
+The token resolves as `--token`, then `ABSTRACTCODE_GATEWAY_TOKEN` (a token
+handed to this launch, as "Open in Terminal" does), then the login store, then
+`ABSTRACTGATEWAY_AUTH_TOKEN` / `ABSTRACTFLOW_GATEWAY_AUTH_TOKEN`, so a token
+variable left in the shell never overrides a saved login. The saved token goes
+only to the gateway it was saved for: a URL from `--gateway-url` or the
+environment that differs from the saved one gets no saved token.
 
 **The microphone button is off and says "This page is loaded over http, so voice and camera is unavailable".**
 You opened AbstractCode Web from another computer at a plain http address
@@ -1414,7 +1424,8 @@ computer. See [Opening the app from another computer over http](web.md#opening-t
 **`not signed in to <gateway>` at launch, or "not signed in" in the app.**
 The gateway is running and reachable but refuses this client's credential:
 none is saved, it was rotated, or it was a one-use sign-in from the gateway
-that ended when the gateway restarted. On the gateway's computer, run
+that ended when the gateway restarted. When the message names an environment
+variable, the token in that variable was refused. On the gateway's computer, run
 `abstractgateway apps tui-command code` and then the line it prints (opens
 the app signed in, no token handled), or save a token once with
 `abstractcode login --token <value>`
@@ -2300,7 +2311,12 @@ and does not print it a second time at the end.
 ## Options
 
 ```
---gateway-url <URL> --token <TOK> connection (flag > env > login store; --gateway is an alias)
+--gateway-url <URL> --token <TOK> connection (URL: flag > env > login store; token: flag >
+                                  ABSTRACTCODE_GATEWAY_TOKEN (handed to this launch) >
+                                  login store (only for the URL it was saved for) >
+                                  ABSTRACTGATEWAY_AUTH_TOKEN /
+                                  ABSTRACTFLOW_GATEWAY_AUTH_TOKEN (left in the shell);
+                                  --gateway is an alias)
 --session <ID>                    durable session id (default: fresh session)
 --resume                          reopen the gateway's newest session (`--continue` alias)
 --workflow <bundle[:flow]|default>  agent workflow (default: your /workflow
@@ -2464,9 +2480,16 @@ abstractcode login --gateway-url http://127.0.0.1:8080 --token <your-token>
 `login` takes the URL and token from flags or environment (it never prompts),
 verifies them against `GET /api/gateway/ping`, and only then saves them to
 `~/.abstractcode/gateway.json` (mode 0600 on unix).
-Environment variables (`ABSTRACTCODE_GATEWAY_URL`,
-`ABSTRACTCODE_GATEWAY_TOKEN`, or the `ABSTRACTGATEWAY_*` equivalents)
-override the store when set.
+A URL in the environment (`ABSTRACTCODE_GATEWAY_URL`, or the
+`ABSTRACTGATEWAY_*` equivalent) overrides the stored URL when set. For the
+token: `--token`, then `ABSTRACTCODE_GATEWAY_TOKEN` (a token handed to this
+launch, as the gateway's "Open in Terminal" does), then the store, then
+`ABSTRACTGATEWAY_AUTH_TOKEN` / `ABSTRACTFLOW_GATEWAY_AUTH_TOKEN` (a token
+variable left in the shell), so a forgotten export never overrides the store.
+The stored token goes only to the gateway it was saved for: the stored URL,
+or, when none is stored, this computer's gateway (the pointer's URL or the
+default), never a URL given by a flag or the environment. `login` reads all
+three variables before the store, so a token in any of them replaces it.
 
 Check the connection end to end:
 
@@ -2666,6 +2689,11 @@ and JPEG. **`/attach preview <path>`** works on any file, staged or not;
 inside the pending manager, `p` (or `Enter`) previews the chip under the
 cursor and `x` removes it.
 
+A picture in the conversation opens the same way: **click the picture**
+(or its title) and it fills the terminal, drawn as large as it fits.
+That covers the image a sent attachment shows and a picture a run
+produced. `Esc` or `Enter` closes it.
+
 Chips upload at SEND time and ride the run as `context.attachments`.
 Text-like files inline straight into the model's context (up to 120 KB
 each, server-side); PDFs extract on demand; images need a
@@ -2757,7 +2785,7 @@ abstractcode --help | --version
 | Option | Meaning | Default |
 | --- | --- | --- |
 | `--gateway-url <URL>` | Gateway base URL (`--gateway` is an alias) | flag > env > login store (a saved `http://127.0.0.1:8080` gives way to the pointer) > the local gateway pointer `~/.abstractframework/gateway.json` (loopback URL, schema 1, a regular file you own that no other user can write, at most 64 KiB, checked on the opened file; anything else is ignored with one notice) > `http://127.0.0.1:8080` |
-| `--token <TOKEN>` | Bearer token | flag > env (legacy alias) > login store |
+| `--token <TOKEN>` | Bearer token | flag > `ABSTRACTCODE_GATEWAY_TOKEN` (a token handed to this launch) > login store (only for the URL it was saved for; a store with no URL, only for the pointer's or the default URL) > `ABSTRACTGATEWAY_AUTH_TOKEN` / `ABSTRACTFLOW_GATEWAY_AUTH_TOKEN` (a token variable left in the shell; legacy) > none. `login` reads all three variables before the login store |
 | `--session <ID>` | Durable session id | a fresh mint (`acode-<hex>`); `--resume`/`--continue` reopens the last one |
 | `--ungated` | Run a gating-capable workflow unattended (`gating_mode=auto`, skips its approval pauses); also `--no-gate`/`--auto`. REFUSED unless `--permissions` is set on the same command line | gated |
 | `--reasoning <LEVEL>` | Reasoning effort: `none\|minimal\|low\|medium\|high\|xhigh\|auto` (also `--thinking`; validated at launch; works on `exec` too) | gateway default |
@@ -2790,7 +2818,7 @@ abstractcode --help | --version
 | Variable | Meaning |
 | --- | --- |
 | `ABSTRACTCODE_GATEWAY_URL` / `ABSTRACTFLOW_GATEWAY_URL` / `ABSTRACTGATEWAY_URL` | Legacy aliases of `--gateway-url` (the flag wins; first set wins; beats the login store) |
-| `ABSTRACTCODE_GATEWAY_TOKEN` / `ABSTRACTGATEWAY_AUTH_TOKEN` / `ABSTRACTFLOW_GATEWAY_AUTH_TOKEN` | Legacy aliases of `--token` (the flag wins; first set wins) |
+| `ABSTRACTCODE_GATEWAY_TOKEN` / `ABSTRACTGATEWAY_AUTH_TOKEN` / `ABSTRACTFLOW_GATEWAY_AUTH_TOKEN` | Aliases of `--token`: `ABSTRACTCODE_GATEWAY_TOKEN` is a token handed to this launch and wins over the login store; the other two are a token variable left in the shell (legacy) and the login store wins over them when it applies to the URL in force. `login` reads all three before the login store, so a token in any of them replaces the saved one |
 | `ABSTRACTCODE_GATEWAY_CONNECTION_FILE` | Login store path (default `~/.abstractcode/gateway.json`) |
 | `ABSTRACTCODE_PREFS_FILE` | Preferences path (default `~/.abstractcode/prefs.json`) |
 | `ABSTRACTTUI_THEME` | Start theme id |
@@ -2993,6 +3021,20 @@ need a vision-capable route, other binaries are listable-not-readable
   Names are capped at 20 characters plus an ellipsis so one long
   filename cannot own the row; the preview header and the manager spell
   the full name out.
+- **A picture in the transcript opens on a click**: the image a sent
+  attachment shows, and a picture a run produced, open in the preview
+  window when you click the picture or the first row of its title. A
+  click is a press and a release on the same cell; a drag selects text
+  there as everywhere else. The window takes the whole terminal and
+  draws the picture as large as it fits, from a copy fetched again from
+  the gateway (PNG, JPEG, GIF; up to 64 MB) rather than the 14-row one
+  in the transcript. The title carries the picture's name (the file
+  name of an attachment, the prompt of a generated picture), its size
+  and its pixel dimensions; on a narrow terminal the name is shortened
+  and those are kept. When the picture cannot be fetched or drawn, the
+  window says why. While it is open, a run that starts waiting for an
+  approval or an answer says so on the window's last row; the prompt
+  opens when the window closes. `Esc` or `Enter` closes it.
 - **Custody**: an upload or start failure blocks the send and KEEPS the
   chips (error card names the server detail); refs minted before the
   failure are cached, so the retry never duplicates artifacts. Chips

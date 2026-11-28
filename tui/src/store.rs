@@ -1156,6 +1156,9 @@ pub struct Store {
     pub session_refresh_error: Signal<String>,
     /// The active run tree is PAUSED on the gateway (durable /pause).
     pub paused: Signal<bool>,
+    /// The WHOLE gateway is paused (tray / Console "Pause"), as the active
+    /// run's stream says (`event: host`): the turn waits, nothing works.
+    pub gateway_paused: Signal<bool>,
     /// Files staged for the NEXT plain-prompt send (chips above the
     /// composer). Uploaded at SEND; kept on failure; cleared on started;
     /// discarded (with a notice) at session boundaries.
@@ -1418,6 +1421,7 @@ impl Store {
             session_refreshing: cx.signal(false),
             session_refresh_error: cx.signal(String::new()),
             paused: cx.signal(false),
+            gateway_paused: cx.signal(false),
             quit_state: cx.signal(QuitState::None),
             verb_ack: cx.signal(None),
             run_status_probe: cx.signal(None),

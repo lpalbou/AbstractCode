@@ -156,7 +156,7 @@ pub(crate) fn signin_preflight_verdict(
     Some(signin::not_signed_in_report(
         &conn.base_url,
         e.status.unwrap_or_default(),
-        conn.token.is_some(),
+        &conn.token_source,
         conn.url_to_save.as_deref(),
         workspace_files::is_loopback_url(&conn.base_url),
         &config::login_store_path().display().to_string(),
@@ -607,6 +607,7 @@ mod tests {
         crate::config::Connection {
             base_url: url.to_string(),
             token: None,
+            token_source: crate::config::TokenSource::None,
             warning: None,
             url_to_save: None,
         }

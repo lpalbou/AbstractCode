@@ -29,7 +29,11 @@ integration:
 Configuration resolves in a fixed order — explicit flag, then its legacy
 environment alias, then the login store at `~/.abstractcode/gateway.json`, then
 the local gateway pointer `~/.abstractframework/gateway.json`, then the default
-`http://127.0.0.1:8080`. `doctor` prints which source won. `login` saves a
+`http://127.0.0.1:8080`. The token resolves as `--token`, then
+`ABSTRACTCODE_GATEWAY_TOKEN` (a token handed to this launch), then the login
+store, only for the URL it was saved for (with no stored URL, only for the
+pointer's or the default URL), then `ABSTRACTGATEWAY_AUTH_TOKEN` /
+`ABSTRACTFLOW_GATEWAY_AUTH_TOKEN` (a token variable left in the shell). `doctor` prints which source won. `login` saves a
 gateway URL only when you give one (flag or environment), so a login never
 stops the client following the pointer.
 

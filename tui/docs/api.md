@@ -16,7 +16,7 @@ abstractcode --help | --version
 | Option | Meaning | Default |
 | --- | --- | --- |
 | `--gateway-url <URL>` | Gateway base URL (`--gateway` is an alias) | flag > env > login store (a saved `http://127.0.0.1:8080` gives way to the pointer) > the local gateway pointer `~/.abstractframework/gateway.json` (loopback URL, schema 1, a regular file you own that no other user can write, at most 64 KiB, checked on the opened file; anything else is ignored with one notice) > `http://127.0.0.1:8080` |
-| `--token <TOKEN>` | Bearer token | flag > env (legacy alias) > login store |
+| `--token <TOKEN>` | Bearer token | flag > `ABSTRACTCODE_GATEWAY_TOKEN` (a token handed to this launch) > login store (only for the URL it was saved for; a store with no URL, only for the pointer's or the default URL) > `ABSTRACTGATEWAY_AUTH_TOKEN` / `ABSTRACTFLOW_GATEWAY_AUTH_TOKEN` (a token variable left in the shell; legacy) > none. `login` reads all three variables before the login store |
 | `--session <ID>` | Durable session id | a fresh mint (`acode-<hex>`); `--resume`/`--continue` reopens the last one |
 | `--ungated` | Run a gating-capable workflow unattended (`gating_mode=auto`, skips its approval pauses); also `--no-gate`/`--auto`. REFUSED unless `--permissions` is set on the same command line | gated |
 | `--reasoning <LEVEL>` | Reasoning effort: `none\|minimal\|low\|medium\|high\|xhigh\|auto` (also `--thinking`; validated at launch; works on `exec` too) | gateway default |
@@ -49,7 +49,7 @@ abstractcode --help | --version
 | Variable | Meaning |
 | --- | --- |
 | `ABSTRACTCODE_GATEWAY_URL` / `ABSTRACTFLOW_GATEWAY_URL` / `ABSTRACTGATEWAY_URL` | Legacy aliases of `--gateway-url` (the flag wins; first set wins; beats the login store) |
-| `ABSTRACTCODE_GATEWAY_TOKEN` / `ABSTRACTGATEWAY_AUTH_TOKEN` / `ABSTRACTFLOW_GATEWAY_AUTH_TOKEN` | Legacy aliases of `--token` (the flag wins; first set wins) |
+| `ABSTRACTCODE_GATEWAY_TOKEN` / `ABSTRACTGATEWAY_AUTH_TOKEN` / `ABSTRACTFLOW_GATEWAY_AUTH_TOKEN` | Aliases of `--token`: `ABSTRACTCODE_GATEWAY_TOKEN` is a token handed to this launch and wins over the login store; the other two are a token variable left in the shell (legacy) and the login store wins over them when it applies to the URL in force. `login` reads all three before the login store, so a token in any of them replaces the saved one |
 | `ABSTRACTCODE_GATEWAY_CONNECTION_FILE` | Login store path (default `~/.abstractcode/gateway.json`) |
 | `ABSTRACTCODE_PREFS_FILE` | Preferences path (default `~/.abstractcode/prefs.json`) |
 | `ABSTRACTTUI_THEME` | Start theme id |
@@ -252,6 +252,20 @@ need a vision-capable route, other binaries are listable-not-readable
   Names are capped at 20 characters plus an ellipsis so one long
   filename cannot own the row; the preview header and the manager spell
   the full name out.
+- **A picture in the transcript opens on a click**: the image a sent
+  attachment shows, and a picture a run produced, open in the preview
+  window when you click the picture or the first row of its title. A
+  click is a press and a release on the same cell; a drag selects text
+  there as everywhere else. The window takes the whole terminal and
+  draws the picture as large as it fits, from a copy fetched again from
+  the gateway (PNG, JPEG, GIF; up to 64 MB) rather than the 14-row one
+  in the transcript. The title carries the picture's name (the file
+  name of an attachment, the prompt of a generated picture), its size
+  and its pixel dimensions; on a narrow terminal the name is shortened
+  and those are kept. When the picture cannot be fetched or drawn, the
+  window says why. While it is open, a run that starts waiting for an
+  approval or an answer says so on the window's last row; the prompt
+  opens when the window closes. `Esc` or `Enter` closes it.
 - **Custody**: an upload or start failure blocks the send and KEEPS the
   chips (error card names the server detail); refs minted before the
   failure are cached, so the retry never duplicates artifacts. Chips

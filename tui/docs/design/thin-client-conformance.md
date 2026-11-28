@@ -60,7 +60,7 @@ Operational consequences the audit enforces:
 | Item | Where | Note |
 |---|---|---|
 | Theme, details toggle, key bindings, scroll, composer | `src/commands.rs`, `src/ui/*` | pure rendering/input |
-| Connection resolution + login store (flag > env > store > default) | `src/config.rs `resolve_gateway_url`/`resolve_gateway_token`` | client credentials; `doctor` names the winning source |
+| Connection resolution + login store (URL: flag > env > store > default; token: flag > ABSTRACTCODE_GATEWAY_TOKEN > store (only for the URL it was saved for) > ABSTRACTGATEWAY_AUTH_TOKEN / ABSTRACTFLOW_GATEWAY_AUTH_TOKEN > none) | `src/config.rs `resolve_gateway_url`/`resolve_gateway_token`` | client credentials; `doctor` names the winning source |
 | Session id minting | `src/config.rs `mint_session_id`` | session ids are client-chosen by the gateway contract |
 | Operator-DECLARED context window | `src/config.rs `Prefs::context_window``, `--max-tokens` | always labeled "declared"; rides runs as `_limits.max_tokens`; never a client capability table |
 | Run-start request parameters (workspace scope, `/tools` allowlist, `/skills`, provider/model, `max_iterations`) | `src/run_input.rs `build_input_data`` | requests the SERVER enforces (policy may clamp); absent keys keep server defaults |

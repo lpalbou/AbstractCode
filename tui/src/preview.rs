@@ -109,13 +109,17 @@ pub struct PreviewState {
     pub seq: u64,
     pub path: String,
     pub name: String,
-    pub size: u64,
+    /// Bytes the file holds. `None` = not known (yet): a picture opened
+    /// from the transcript learns its size when its bytes arrive, and a
+    /// gateway listing may carry none. The header then prints no size —
+    /// never "0 B", which is a claim about the file.
+    pub size: Option<u64>,
     pub body: PreviewBody,
 }
 
 impl PreviewState {
     /// The state a preview OPENS with, before the loader answers.
-    pub fn loading(seq: u64, path: String, name: String, size: u64) -> Self {
+    pub fn loading(seq: u64, path: String, name: String, size: Option<u64>) -> Self {
         PreviewState {
             seq,
             path,

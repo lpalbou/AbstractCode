@@ -19,6 +19,7 @@
 //!   shows [`signed_out_line`] where the status strip otherwise stands, and
 //!   the header says "not signed in" instead of "no workflow yet".
 
+use crate::config::{TokenSource, HANDED_TOKEN_ENV};
 use crate::gateway::GwError;
 
 /// The gateway refused this client's credential: 401 (none or unknown) or
@@ -51,24 +52,38 @@ pub fn login_command(url_to_save: Option<&str>) -> String {
     }
 }
 
+/// Which token the gateway refused, in the words every surface prints
+/// (the launch, `exec`, `doctor`, `login`): naming the variable that
+/// supplied a refused token is a fact; no surface ever tells a person to
+/// set a variable.
+pub fn refused_why(token_source: &TokenSource) -> String {
+    match token_source {
+        TokenSource::None => "this client has no token for it".to_string(),
+        TokenSource::Env(name) => {
+            format!("the token in the environment variable {name} was refused")
+        }
+        TokenSource::Flag | TokenSource::Login(_) => {
+            "it refused the token this client sent".to_string()
+        }
+    }
+}
+
 /// The launch preflight's message (stderr, several lines): which gateway,
 /// what it answered, and the exact commands that sign this client in.
-/// `local` = the gateway URL is on this machine (loopback): then the
-/// gateway's own one-use sign-in and its admin-token command apply.
+/// `token_source` = where the token sent came from (a refused token from the
+/// environment is named by its variable). `local` = the gateway URL is on
+/// this machine (loopback): then the gateway's own one-use sign-in and its
+/// admin-token command apply.
 pub fn not_signed_in_report(
     base_url: &str,
     status: u16,
-    token_sent: bool,
+    token_source: &TokenSource,
     url_to_save: Option<&str>,
     local: bool,
     login_store: &str,
 ) -> String {
     let base = base_url.trim().trim_end_matches('/');
-    let why = if token_sent {
-        "it refused the token this client sent"
-    } else {
-        "this client has no token for it"
-    };
+    let why = refused_why(token_source);
     let mut out = vec![
         format!("abstractcode: not signed in to {base} (HTTP {status}: {why})."),
         String::new(),
@@ -95,7 +110,18 @@ pub fn not_signed_in_report(
         out.push("  (a token from this gateway's admin)".to_string());
     }
     out.push(String::new());
-    out.push("Then run abstractcode again.".to_string());
+    if *token_source == TokenSource::Env(HANDED_TOKEN_ENV) {
+        // A token handed to this launch wins over the saved sign-in, so a
+        // sign-in saved now is not what the next launch here would use.
+        out.push(format!(
+            "{HANDED_TOKEN_ENV} is set in this terminal and wins over the saved sign-in."
+        ));
+        out.push(format!(
+            "Then run abstractcode again in a terminal where {HANDED_TOKEN_ENV} is not set."
+        ));
+    } else {
+        out.push("Then run abstractcode again.".to_string());
+    }
     out.join("\n")
 }
 
@@ -127,7 +153,7 @@ mod tests {
         let r = not_signed_in_report(
             "http://127.0.0.1:8080/",
             401,
-            false,
+            &TokenSource::None,
             None,
             true,
             "/h/.abstractcode/gateway.json",
@@ -151,7 +177,7 @@ mod tests {
         let r = not_signed_in_report(
             "https://gw.example.com",
             403,
-            true,
+            &TokenSource::Login("/h/.abstractcode/gateway.json".into()),
             Some("https://gw.example.com/"),
             false,
             "/h/.abstractcode/gateway.json",
@@ -166,6 +192,91 @@ mod tests {
         );
         assert!(!r.contains(GATEWAY_SIGNIN_COMMAND), "{r}");
         assert!(!r.contains(ADMIN_TOKEN_COMMAND), "{r}");
+    }
+
+    /// A refused token that came from the environment is named by its
+    /// variable (a stale export, not the saved sign-in, was refused); the
+    /// two ways to sign in stay.
+    #[test]
+    fn a_refused_environment_token_names_its_variable() {
+        let r = not_signed_in_report(
+            "http://127.0.0.1:8080",
+            401,
+            &TokenSource::Env("ABSTRACTGATEWAY_AUTH_TOKEN"),
+            None,
+            true,
+            "/h/.abstractcode/gateway.json",
+        );
+        assert!(
+            r.starts_with("abstractcode: not signed in to http://127.0.0.1:8080 (HTTP 401: the token in the environment variable ABSTRACTGATEWAY_AUTH_TOKEN was refused)."),
+            "{r}"
+        );
+        assert!(
+            r.contains("\n  abstractgateway apps tui-command code\n"),
+            "{r}"
+        );
+        assert!(
+            r.contains("\n  abstractcode login --token <value>\n"),
+            "{r}"
+        );
+    }
+
+    /// Review F4: a refused token handed to this launch wins over any
+    /// sign-in saved now, so the report says so instead of promising that a
+    /// plain relaunch here works; other sources keep the plain last line.
+    #[test]
+    fn a_refused_handed_token_says_it_wins_over_the_saved_sign_in() {
+        let r = not_signed_in_report(
+            "http://127.0.0.1:8080",
+            401,
+            &TokenSource::Env("ABSTRACTCODE_GATEWAY_TOKEN"),
+            None,
+            true,
+            "/h/.abstractcode/gateway.json",
+        );
+        assert!(
+            r.contains("ABSTRACTCODE_GATEWAY_TOKEN is set in this terminal and wins over the saved sign-in."),
+            "{r}"
+        );
+        assert!(!r.ends_with("\nThen run abstractcode again."), "{r}");
+        assert!(r.contains("  abstractcode login --token <value>"), "{r}");
+        for other in [
+            TokenSource::Env("ABSTRACTGATEWAY_AUTH_TOKEN"),
+            TokenSource::Login("/h/.abstractcode/gateway.json".into()),
+            TokenSource::None,
+        ] {
+            let r = not_signed_in_report("http://127.0.0.1:8080", 401, &other, None, true, "/h/s");
+            assert!(
+                r.ends_with("\nThen run abstractcode again."),
+                "{other:?}: {r}"
+            );
+            assert!(!r.contains("is set in this terminal"), "{other:?}: {r}");
+        }
+    }
+
+    /// Whichever variable supplied the refused token is the one named.
+    #[test]
+    fn a_refused_token_names_whichever_variable_supplied_it() {
+        for name in [
+            "ABSTRACTCODE_GATEWAY_TOKEN",
+            "ABSTRACTGATEWAY_AUTH_TOKEN",
+            "ABSTRACTFLOW_GATEWAY_AUTH_TOKEN",
+        ] {
+            let r = not_signed_in_report(
+                "https://gw.example.com",
+                403,
+                &TokenSource::Env(name),
+                None,
+                false,
+                "/h/.abstractcode/gateway.json",
+            );
+            assert!(
+                r.contains(&format!(
+                    "(HTTP 403: the token in the environment variable {name} was refused)."
+                )),
+                "{r}"
+            );
+        }
     }
 
     #[test]

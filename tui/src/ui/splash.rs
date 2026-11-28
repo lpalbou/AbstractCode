@@ -152,13 +152,16 @@ pub fn play_boot(enabled: bool) -> Result<SplashOutcome, &'static str> {
     abstracttui::boot::should_splash(&caps)?;
     let theme = abstracttui::app::current_theme();
     let mut term = new_terminal().map_err(|_| "no terminal")?;
-    // A splash owns nothing but the screen: no mouse tracking, no paste
-    // brackets, no focus reports — the app arms those for itself when it
-    // enters, and arming them twice risks leaving them armed on exit.
+    // A splash owns the screen and the skip gesture, nothing else. Mouse
+    // tracking IS armed: the player skips on a press or wheel exactly as
+    // on a key, but with tracking off the terminal never reports a click,
+    // so a click could not skip. `leave()` disarms exactly what `enter()`
+    // armed, so nothing stays armed when the app enters with its own
+    // options. No paste brackets, no focus reports: the app arms those.
     let opts = EnterOptions {
         alternate_screen: true,
         hide_cursor: true,
-        mouse: MouseMode::Off,
+        mouse: MouseMode::ButtonDrag,
         bracketed_paste: false,
         focus_events: false,
         kitty_keyboard: KittyFlags(0),
