@@ -282,7 +282,12 @@ and does not print it a second time at the end.
 ## Options
 
 ```
---gateway-url <URL> --token <TOK> connection (flag > env > login store; --gateway is an alias)
+--gateway-url <URL> --token <TOK> connection (URL: flag > env > login store; token: flag >
+                                  ABSTRACTCODE_GATEWAY_TOKEN (handed to this launch) >
+                                  login store (only for the URL it was saved for) >
+                                  ABSTRACTGATEWAY_AUTH_TOKEN /
+                                  ABSTRACTFLOW_GATEWAY_AUTH_TOKEN (left in the shell);
+                                  --gateway is an alias)
 --session <ID>                    durable session id (default: fresh session)
 --resume                          reopen the gateway's newest session (`--continue` alias)
 --workflow <bundle[:flow]|default>  agent workflow (default: your /workflow

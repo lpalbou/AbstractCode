@@ -157,8 +157,12 @@ OPTIONS:
                           the saved login, else the local gateway pointer
                           ~/.abstractframework/gateway.json, else
                           http://127.0.0.1:8080)
-  --token <TOKEN>         bearer token (default: the legacy env alias, else the
-                          login store)
+  --token <TOKEN>         bearer token (default: ABSTRACTCODE_GATEWAY_TOKEN, a
+                          token handed to this launch; else the login store,
+                          when the gateway URL is the one it was saved for;
+                          else ABSTRACTGATEWAY_AUTH_TOKEN /
+                          ABSTRACTFLOW_GATEWAY_AUTH_TOKEN, a token variable left
+                          in the shell)
   --session <ID>          durable session id (default: a fresh session)
   --resume                reopen the gateway's newest session (also: --continue)
   --reasoning <LEVEL>     reasoning effort: none|minimal|low|medium|high|xhigh|auto
@@ -256,13 +260,21 @@ ENVIRONMENT:
       legacy aliases of --gateway-url (the flag wins; first set wins; beats
       the login store)
   ABSTRACTCODE_GATEWAY_TOKEN / ABSTRACTGATEWAY_AUTH_TOKEN / ABSTRACTFLOW_GATEWAY_AUTH_TOKEN
-      legacy aliases of --token (the flag wins; first set wins)
+      legacy aliases of --token. ABSTRACTCODE_GATEWAY_TOKEN is a token handed to this
+      launch: it wins over the login store. The other two are a token variable
+      left in the shell (legacy): the login store wins over them.
+      Order: --token > ABSTRACTCODE_GATEWAY_TOKEN > login store >
+      ABSTRACTGATEWAY_AUTH_TOKEN / ABSTRACTFLOW_GATEWAY_AUTH_TOKEN > none.
+      The login store's token goes only to the URL it was saved for; saved
+      without a URL, only to the pointer's or the default URL. `login` reads
+      all three variables before the login store.
   ABSTRACTCODE_GATEWAY_CONNECTION_FILE   login store path (default ~/.abstractcode/gateway.json)
   ABSTRACTCODE_PREFS_FILE            preferences path (default ~/.abstractcode/prefs.json)
   ABSTRACTTUI_THEME                      start theme
 
-`login` takes credentials from flags/env (it never prompts) and persists them
-to the login store: ~/.abstractcode/gateway.json. It saves a gateway URL only
+`login` takes credentials from flags/env (it never prompts; a token in any of
+the three variables replaces the saved one) and persists them to the login
+store: ~/.abstractcode/gateway.json. It saves a gateway URL only
 when you give one (flag or env): a URL found through the gateway pointer is
 not saved, so the client keeps following the pointer.
 "#
@@ -491,12 +503,24 @@ pub fn login(args: &Args) -> i32 {
     if let Some(w) = &url.warning {
         eprintln!("note: {w}");
     }
-    let (token, token_source) = config::resolve_gateway_token(args.token.as_deref());
+    // `login` saves what it is handed (flag, then env), so a token from the
+    // environment replaces a stale saved one; the saved token is verified
+    // again only for the URL it was saved for (config::resolve_login_token).
+    let (token, token_source) = config::resolve_login_token(args.token.as_deref(), &url);
     let client = crate::gateway::GatewayClient::new(&url.value, token.as_deref());
     match client.ping() {
         Ok(_) => match config::write_login(url.url_to_save(), token.as_deref()) {
             Ok(path) => {
-                println!("✓ authenticated against {} (ping ok)", url.value);
+                if token.is_some() {
+                    println!("✓ authenticated against {} (ping ok)", url.value);
+                } else {
+                    // No token was sent (none was handed, and a saved one belongs to
+                    // another gateway): the gateway answered without asking for one.
+                    println!(
+                        "✓ {} answered without asking for a token (ping ok); saved without a token",
+                        url.value
+                    );
+                }
                 println!("✓ saved to {} (0600)", path.display());
                 if url.url_to_save().is_none() {
                     println!(
@@ -509,8 +533,8 @@ pub fn login(args: &Args) -> i32 {
                         }
                     );
                 }
-                if url.source.starts_with("env") || token_source.starts_with("env") {
-                    println!("  note: env vars override the saved login when set (doctor shows which source wins).");
+                if url.source.starts_with("env") {
+                    println!("  note: a gateway URL in the environment overrides the saved login when set (doctor shows which source wins).");
                 }
                 0
             }
@@ -521,7 +545,14 @@ pub fn login(args: &Args) -> i32 {
         },
         Err(e) => {
             eprintln!("✗ gateway at {} refused: {e}", url.value);
-            eprintln!("  Nothing saved. Is the gateway running? Is the token right?");
+            if crate::signin::refuses_credential(&e) {
+                eprintln!(
+                    "  Nothing saved: {}.",
+                    crate::signin::refused_why(&token_source)
+                );
+            } else {
+                eprintln!("  Nothing saved. Is the gateway running?");
+            }
             if e.status.is_none() {
                 2
             } else {
@@ -533,7 +564,7 @@ pub fn login(args: &Args) -> i32 {
 
 pub fn doctor(args: &Args) -> i32 {
     let url = config::resolve_gateway_url(args.gateway.as_deref());
-    let (token, token_source) = config::resolve_gateway_token(args.token.as_deref());
+    let (token, token_source) = config::resolve_gateway_token(args.token.as_deref(), &url);
     println!("abstractcode ⇄ gateway doctor");
     println!("  URL:   {}   (source: {})", url.value, url.source);
     if let Some(w) = &url.warning {
@@ -542,7 +573,7 @@ pub fn doctor(args: &Args) -> i32 {
     println!(
         "  Token: {}   (source: {})",
         if token.is_some() { "present" } else { "none" },
-        token_source
+        token_source.label()
     );
 
     // 1) Reachability (no auth): any HTTP response = server up.
@@ -574,6 +605,13 @@ pub fn doctor(args: &Args) -> i32 {
         Ok(_) => {
             println!("  [2/3] authentication ✓ ping ok");
             true
+        }
+        Err(e) if crate::signin::refuses_credential(&e) => {
+            println!(
+                "  [2/3] authentication ✗ {e} ({}) — run `abstractcode login`",
+                crate::signin::refused_why(&token_source)
+            );
+            false
         }
         Err(e) => {
             println!("  [2/3] authentication ✗ {e} — run `abstractcode login`");
