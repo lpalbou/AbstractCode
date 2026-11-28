@@ -320,6 +320,17 @@ pub enum Cmd {
         name: String,
         size: Option<u64>,
     },
+    /// A click on a picture in the transcript: fetch that artifact again
+    /// from the gateway and decode it at the PREVIEW ceiling into
+    /// `store.preview` (the in-feed bitmap is cut down for a 14-row
+    /// block; a window as large as the terminal wants more pixels). Same
+    /// modal and staleness guard as `LoadPreview`.
+    LoadArtifactPreview {
+        seq: u64,
+        run_id: String,
+        artifact_id: String,
+        name: String,
+    },
     /// The answer landed: stop following helper subruns (wrapper bundles can
     /// keep status-watcher subflows polling long after the agent finished).
     StopFollows,
@@ -1057,6 +1068,12 @@ impl Runner {
                 name,
                 size,
             } => self.load_workspace_preview(seq, run_id, path, name, size),
+            Cmd::LoadArtifactPreview {
+                seq,
+                run_id,
+                artifact_id,
+                name,
+            } => self.load_artifact_preview(seq, run_id, artifact_id, name),
             Cmd::LoadCapabilities => self.load_capabilities(),
             Cmd::LoadHostState => self.load_host_state(),
             Cmd::UnloadModel {
@@ -2961,6 +2978,49 @@ impl Runner {
         }
     }
 
+    /// A transcript picture, opened in the preview modal: the whole
+    /// artifact from the gateway, decoded by `preview::load_bytes`. On its
+    /// own thread, like every preview load — the fetch can take seconds
+    /// and this loop also carries Start/Cancel. The byte count is known
+    /// only once the bytes arrived, so it lands WITH the body.
+    fn load_artifact_preview(&self, seq: u64, run_id: String, artifact_id: String, name: String) {
+        let store = self.store;
+        let client = self.client.clone();
+        let wake = self.wake.clone();
+        let spawned = std::thread::Builder::new()
+            .name("artifact-preview".into())
+            .spawn(move || {
+                let limit = crate::preview::IMAGE_DECODE_MAX_BYTES as usize;
+                let (size, body) = match client.artifact_bytes(&run_id, &artifact_id, limit) {
+                    Ok((bytes, ct)) => {
+                        let total = bytes.len() as u64;
+                        (
+                            Some(total),
+                            crate::preview::load_bytes(&bytes, &ct, &name, total),
+                        )
+                    }
+                    Err(e) => (
+                        None,
+                        crate::preview::PreviewBody::Unavailable {
+                            reason: format!("could not fetch this picture from the gateway: {e}"),
+                        },
+                    ),
+                };
+                wake.post(move || apply_fetched_preview(&store, seq, size, body));
+            });
+        if spawned.is_err() {
+            self.post(move || {
+                apply_preview(
+                    &store,
+                    seq,
+                    crate::preview::PreviewBody::Unavailable {
+                        reason: "the client could not start the preview loader".into(),
+                    },
+                )
+            });
+        }
+    }
+
     fn load_preview(&self, seq: u64, path: String) {
         let store = self.store;
         let wake = self.wake.clone();
@@ -3455,7 +3515,7 @@ pub fn clear_sent_attachments(
                     f.push_item(Item::Image {
                         run_id: run_id.clone(),
                         artifact_id: artifact_id.clone(),
-                        label: format!("attached image: {}", a.name),
+                        label: format!("{ATTACHED_IMAGE_LABEL}{}", a.name),
                     });
                     let _ = tx.send(Cmd::FetchImage {
                         run_id,
@@ -3466,6 +3526,12 @@ pub fn clear_sent_attachments(
         }
     });
 }
+
+/// What leads the transcript title of a picture the person attached, in
+/// front of its file name. The preview window drops it again
+/// (`ui::transcript_view`): inside a picture window it says nothing, and
+/// its 16 columns are the ones a long file name needs.
+pub(crate) const ATTACHED_IMAGE_LABEL: &str = "attached image: ";
 
 /// (owning run id, artifact id) when this upload ref is an IMAGE —
 /// modality first (the server's own classification), content_type
@@ -4229,6 +4295,19 @@ fn finish(
 /// on the floor; the `upsert_image` lesson one lane over is that a late
 /// arrival must never repaint a newer subject.
 pub fn apply_preview(store: &Store, seq: u64, body: crate::preview::PreviewBody) {
+    apply_fetched_preview(store, seq, None, body);
+}
+
+/// [`apply_preview`] for a body whose bytes came from the gateway with no
+/// size known beforehand (a transcript picture): `size` is the byte count
+/// that arrived, written with the body so the header names it. `None`
+/// (the fetch failed, or the size was known at open) leaves it alone.
+pub fn apply_fetched_preview(
+    store: &Store,
+    seq: u64,
+    size: Option<u64>,
+    body: crate::preview::PreviewBody,
+) {
     // Check BEFORE writing: `Signal::update` dirties the signal
     // unconditionally, and a rejected body would still re-run the
     // modal's wrap memo over the whole document for nothing.
@@ -4243,6 +4322,9 @@ pub fn apply_preview(store: &Store, seq: u64, body: crate::preview::PreviewBody)
         if let Some(state) = slot.as_mut() {
             if let Some(b) = body.take() {
                 state.body = b;
+                if let Some(n) = size {
+                    state.size = Some(n);
+                }
             }
         }
     });
@@ -4778,7 +4860,7 @@ fn push_attachments_line(
             fold.push_item(Item::Image {
                 run_id: run_id.clone(),
                 artifact_id: artifact_id.clone(),
-                label: format!("attached image: {name}"),
+                label: format!("{ATTACHED_IMAGE_LABEL}{name}"),
             });
             effects_out.push(FoldEffect::FetchImage {
                 run_id,
@@ -7301,6 +7383,116 @@ mod tests {
             std::thread::sleep(Duration::from_millis(10));
         }
         false
+    }
+
+    /// One artifact route answered with RAW bytes (`fake_gateway` serves
+    /// text bodies): what `GET /runs/{rid}/artifacts/{aid}/content` sends
+    /// for a picture. Every other path is a 404.
+    fn fake_artifact_gateway(
+        route: &'static str,
+        content_type: &'static str,
+        bytes: Vec<u8>,
+    ) -> String {
+        use std::io::{BufRead, BufReader, Write};
+        let l = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let url = format!("http://{}", l.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for sock in l.incoming() {
+                let Ok(mut sock) = sock else { continue };
+                let mut reader = BufReader::new(sock.try_clone().unwrap());
+                let mut first = String::new();
+                let _ = reader.read_line(&mut first);
+                drain_request(&mut reader);
+                let path = first.split_whitespace().nth(1).unwrap_or("");
+                if path.ends_with(route) {
+                    let _ = write!(
+                        sock,
+                        "HTTP/1.1 200 OK\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        bytes.len()
+                    );
+                    let _ = sock.write_all(&bytes);
+                } else {
+                    let _ = write!(
+                        sock,
+                        "HTTP/1.1 404 Not Found\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{{}}"
+                    );
+                }
+            }
+        });
+        url
+    }
+
+    /// A click on a transcript picture (`Cmd::LoadArtifactPreview`): the
+    /// worker fetches THAT artifact on ITS run, decodes it for the preview
+    /// window, and the byte count that arrived lands with the body. A
+    /// fetch that fails says so in the window and invents no size.
+    #[test]
+    fn a_transcript_picture_is_fetched_from_its_run_and_lands_with_its_size() {
+        use crate::preview::{PreviewBody, PreviewState};
+        let b64: String = include_str!("../tests/fixtures/progressive_jpeg_ref_png.b64")
+            .chars()
+            .filter(|c| !c.is_ascii_whitespace())
+            .collect();
+        let png = abstracttui::gfx::base64::decode(&b64).expect("fixture is valid base64");
+        let url = fake_artifact_gateway(
+            "/runs/run-1/artifacts/art-1/content",
+            "image/png",
+            png.clone(),
+        );
+        let (root, ()) = abstracttui::reactive::create_root(|cx| {
+            let store = Store::create(cx);
+            let runner = runner_for(&url, store);
+            let answered = || {
+                store.preview.with_untracked(|p| {
+                    !matches!(p.as_ref().map(|s| &s.body), Some(PreviewBody::Loading))
+                })
+            };
+
+            store.preview.set(Some(PreviewState::loading(
+                5,
+                "art-1".into(),
+                "shot.png".into(),
+                None,
+            )));
+            runner.load_artifact_preview(5, "run-1".into(), "art-1".into(), "shot.png".into());
+            assert!(drain_until(answered), "the worker answers");
+            store.preview.with_untracked(|p| {
+                let state = p.as_ref().expect("still open");
+                assert_eq!(state.size, Some(png.len() as u64));
+                match &state.body {
+                    PreviewBody::Image(i) => {
+                        assert_eq!(i.source_px, (96, 64));
+                        assert_eq!(i.format, "PNG");
+                    }
+                    _ => panic!("expected the decoded picture"),
+                }
+            });
+
+            // Another run's id is another route: the stub answers 404.
+            store.preview.set(Some(PreviewState::loading(
+                6,
+                "art-1".into(),
+                "shot.png".into(),
+                None,
+            )));
+            runner.load_artifact_preview(6, "other-run".into(), "art-1".into(), "shot.png".into());
+            assert!(drain_until(answered), "a failed fetch answers too");
+            store.preview.with_untracked(|p| {
+                let state = p.as_ref().expect("still open");
+                assert_eq!(state.size, None, "no size was learned");
+                match &state.body {
+                    PreviewBody::Unavailable { reason } => {
+                        assert!(
+                            reason.starts_with("could not fetch this picture from the gateway")
+                                && reason.contains("404"),
+                            "{reason}"
+                        );
+                    }
+                    _ => panic!("expected the refusal"),
+                }
+            });
+        });
+        root.dispose();
     }
 
     /// The goal belongs to the session on the gateway (operator ruling

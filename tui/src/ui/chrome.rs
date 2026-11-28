@@ -478,9 +478,8 @@ pub fn header(
 /// The strip while the whole gateway is paused and a turn waits on it.
 /// `queue_part` (empty, or "N queued …") rides along like on every line.
 pub(crate) fn gateway_paused_line(queue_part: &str) -> String {
-    let mut text = String::from(
-        "⏸ AbstractGateway is paused — your message waits until it is resumed",
-    );
+    let mut text =
+        String::from("⏸ AbstractGateway is paused — your message waits until it is resumed");
     if !queue_part.is_empty() {
         text.push_str("  ·  ");
         text.push_str(queue_part);

@@ -30,6 +30,9 @@ use crate::store::Store;
 use crate::transcript::{Item, ToolStatus};
 
 const IMAGE_ROWS: i32 = 14;
+/// The glyph that opens a picture's title row (`render_item`); `image_at`
+/// measures the title's click target from the same constant.
+const IMAGE_GLYPH: &str = "▦";
 const TOOL_RESULT_MAX_ROWS: usize = 6;
 
 // ---------------------------------------------------------------------------
@@ -1667,16 +1670,13 @@ fn image_block(bitmap: Arc<abstracttui::widgets::Bitmap>) -> FeedBlock {
     FeedBlock::Custom(CustomBlock::new(
         |_| IMAGE_ROWS,
         move |canvas, rect| {
-            let (bw, bh) = (bitmap.width().max(1) as f64, bitmap.height().max(1) as f64);
-            // Contain-fit in screen units: a cell is ~1 wide x 2 tall,
-            // so displayed aspect = cols / (2*rows).
-            let aspect = bw / bh;
-            let mut rows = IMAGE_ROWS.min(rect.h.max(1));
-            let mut cols = ((2.0 * aspect * rows as f64).round() as i32).max(1);
-            if cols > rect.w.max(1) {
-                cols = rect.w.max(1);
-                rows = ((cols as f64 / (2.0 * aspect)).round() as i32).clamp(1, rows);
-            }
+            // Contain-fit, top-left: the SAME cells `image_at` answers a
+            // click on (one formula, `preview::contain_fit_cells`).
+            let (cols, rows) = crate::ui::preview::contain_fit_cells(
+                (bitmap.width(), bitmap.height()),
+                rect.w,
+                IMAGE_ROWS.min(rect.h.max(1)),
+            );
             // LIVE capabilities (0.2.2, our 0295 ask): the driver-published
             // probe-upgraded view — no more fabricated `unicode_ok/truecolor`.
             // Read at DRAW time so a mid-session probe upgrade re-renders
@@ -2013,7 +2013,7 @@ fn render_item(
         Item::Image {
             artifact_id, label, ..
         } => {
-            let mut fi = carded("▦", t.accent, label, t.text_muted, "", t.text_muted);
+            let mut fi = carded(IMAGE_GLYPH, t.accent, label, t.text_muted, "", t.text_muted);
             match store.image_for(artifact_id) {
                 Some(entry) => {
                     if let Some(bitmap) = entry.bitmap.clone() {
@@ -2894,6 +2894,10 @@ fn is_visible(item: &Item, details: bool, slot: &Slot) -> bool {
 #[allow(clippy::too_many_arguments)]
 pub fn pane(
     cx: Scope,
+    // The ROOT scope: it owns the window a click on a picture opens.
+    // `cx` is the chrome's scope, rebuilt on every phase and theme
+    // change — a window opened under it would close when the run ends.
+    root: Scope,
     t: &TokenSet,
     store: Store,
     ctx: &crate::ui::UiCtx,
@@ -2920,6 +2924,11 @@ pub fn pane(
     let link_root: Option<Rc<str>> = ctx.workspace_root.as_deref().map(Rc::from);
     // The message play/pause icons read through the voice lane.
     let speak_ctx = ctx.clone();
+    // The picture a left press landed on, held until the release decides
+    // what the gesture was (see the handler below). Lives here, outside
+    // the view closure, so a transcript re-render between the press and
+    // the release does not forget it.
+    let image_press: Rc<RefCell<Option<(Point, ImageHit)>>> = Rc::new(RefCell::new(None));
     // `basis(Cells(0))` beside `grow(1.0)` (2026-08-20): without it this
     // wrapper's basis is AUTO — measured from its content, i.e. the whole
     // transcript — so the chrome column overflowed by hundreds of rows the
@@ -3029,6 +3038,7 @@ pub fn pane(
             // to the pin lag by construction.
             let ui_feed = feed.clone();
             let speak_ctx = speak_ctx.clone();
+            let image_press = image_press.clone();
             let menu_overlays = overlays.clone();
             let menu_root = link_root.clone();
             let content = Element::new()
@@ -3045,10 +3055,45 @@ pub fn pane(
                     // have killed drag-to-select across the whole
                     // transcript. Consuming a ~11-cell right-aligned
                     // target instead leaves every other cell selectable.
+                    // A picture opens on a CLICK (operator ask 2026-11-17):
+                    // a press and a release on the same cell of it. The
+                    // press is only remembered and never consumed — a
+                    // picture is up to 14 rows by the pane's width, and a
+                    // target that size answering the press itself took
+                    // every drag-selection that started on it (the window
+                    // opened mid-drag; the title's words could not be
+                    // selected at all). A drag ends on another cell and
+                    // opens nothing.
+                    if let abstracttui::ui::MouseKind::Up(abstracttui::ui::MouseButton::Left) =
+                        m.kind
+                    {
+                        let pressed = image_press.borrow_mut().take();
+                        let Some((at, hit)) = pressed else {
+                            return;
+                        };
+                        // Same cell, and still the same picture under it
+                        // (the transcript may have moved in between).
+                        let still = image_at(store, &ui_feed, ectx.current_rect(), m.pos);
+                        if at != m.pos || still.as_ref() != Some(&hit) {
+                            return;
+                        }
+                        crate::ui::preview::open_artifact(
+                            root,
+                            store,
+                            &speak_ctx,
+                            hit.run_id,
+                            hit.artifact_id,
+                            hit.name,
+                        );
+                        ectx.stop_propagation();
+                        return;
+                    }
                     if let abstracttui::ui::MouseKind::Down(abstracttui::ui::MouseButton::Left) =
                         m.kind
                     {
                         let rect = ectx.current_rect();
+                        *image_press.borrow_mut() =
+                            image_at(store, &ui_feed, rect, m.pos).map(|hit| (m.pos, hit));
                         if let Some(text) = speak_icon_at(store, &ui_feed, rect, m.pos) {
                             crate::ui::voice_view::toggle_message(store, &speak_ctx, &text);
                             ectx.stop_propagation();
@@ -3135,6 +3180,101 @@ pub fn pane(
                 .build()
         },
     )
+}
+
+/// What a click on a transcript picture opens.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ImageHit {
+    run_id: String,
+    artifact_id: String,
+    /// The window's title: the picture's transcript label, without the
+    /// "attached image: " lead a sent attachment's label carries.
+    name: String,
+}
+
+/// The PICTURE under a pointer position in the transcript, if that
+/// position is one of its two targets — every other cell is none of
+/// this function's business:
+///
+/// - the cells the image block DREW (the contain-fit rectangle at the
+///   block's top-left, from `preview::contain_fit_cells` — the formula
+///   `image_block` paints with, so the target cannot drift from the
+///   picture; the empty rest of the 14-row block is not a target);
+/// - the first row of the title (`▦ label`), which is all there is to
+///   click while the picture is still on its way, or failed.
+///
+/// The block is the item's LAST one, so its rows are counted from the
+/// item's END: a title long enough to wrap pushes the block down, and a
+/// row counted from the top would then miss by the wrap.
+///
+/// Agent lane only: entity conversations hold no pictures, and they key
+/// other item sources under the same `i{index}` feed keys.
+fn image_at(
+    store: Store,
+    feed: &FeedState,
+    rect: abstracttui::base::Rect,
+    pos: Point,
+) -> Option<ImageHit> {
+    if !matches!(store.focus.get_untracked(), Focus::Agent) {
+        return None;
+    }
+    let row = pos.y - rect.y;
+    let col = pos.x - rect.x;
+    let (key, within) = feed.item_at_row(row)?;
+    // An image has no body entry; a `~` key is another item's body.
+    if key.contains('~') {
+        return None;
+    }
+    let ix = item_index(&key)?;
+    let (run_id, artifact_id, label) = store.fold.with_untracked(|f| match f.items.get(ix) {
+        Some(Item::Image {
+            run_id,
+            artifact_id,
+            label,
+        }) => Some((run_id.clone(), artifact_id.clone(), label.clone())),
+        _ => None,
+    })?;
+    // Pixel size of the bitmap the block drew — none while the fetch is
+    // in flight or after it failed: the title is then the only target
+    // (the window says what happened, and fetches again).
+    let shown_px = store.images.with_untracked(|imgs| {
+        imgs.iter()
+            .find(|e| e.artifact_id == artifact_id)
+            .and_then(|e| e.bitmap.as_ref())
+            .map(|b| (b.width(), b.height()))
+    });
+    let on_target = if within == 1 {
+        // The title: row 0 is the air above it (`carded`).
+        let title_w = text::width(IMAGE_GLYPH) + 1 + text::width(&label);
+        (0..title_w.min(rect.w)).contains(&col)
+    } else {
+        match shown_px {
+            Some(px) => {
+                // Rows of this item below the pressed one, counted only
+                // as far as the block is tall.
+                let below = (1..=IMAGE_ROWS)
+                    .take_while(|k| {
+                        feed.item_at_row(row + k)
+                            .is_some_and(|(other, _)| other == key)
+                    })
+                    .count() as i32;
+                // IMAGE_ROWS or more rows below = above the block.
+                let block_row = IMAGE_ROWS - 1 - below;
+                let (cols, rows) = crate::ui::preview::contain_fit_cells(px, rect.w, IMAGE_ROWS);
+                (0..rows).contains(&block_row) && (0..cols).contains(&col)
+            }
+            None => false,
+        }
+    };
+    let name = label
+        .strip_prefix(crate::runner::ATTACHED_IMAGE_LABEL)
+        .unwrap_or(&label)
+        .to_string();
+    on_target.then_some(ImageHit {
+        run_id,
+        artifact_id,
+        name,
+    })
 }
 
 /// A left press on a message's play/pause icon: the message's text, to

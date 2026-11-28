@@ -135,9 +135,12 @@ pub fn open_path(cx: Scope, store: Store, ctx: &UiCtx, raw: &str) {
 fn open_state(cx: Scope, store: Store, ctx: &UiCtx, path: String, name: String, size: u64) {
     let seq = store.preview_seq.get_untracked().wrapping_add(1);
     store.preview_seq.set(seq);
-    store
-        .preview
-        .set(Some(PreviewState::loading(seq, path.clone(), name, size)));
+    store.preview.set(Some(PreviewState::loading(
+        seq,
+        path.clone(),
+        name,
+        Some(size),
+    )));
     if !ctx.send(Cmd::LoadPreview { seq, path }) {
         // The worker is DEAD (its panic already notified): say so here
         // rather than leave "reading…" spinning forever.
@@ -149,7 +152,7 @@ fn open_state(cx: Scope, store: Store, ctx: &UiCtx, path: String, name: String, 
             },
         );
     }
-    open_modal(cx, store, ctx, seq);
+    open_modal(cx, store, ctx, seq, document_size(), Shape::Document);
 }
 
 /// Preview one file of a run's workspace ON THE GATEWAY (`/files`). `path`
@@ -167,12 +170,9 @@ pub(crate) fn open_remote(
     let seq = store.preview_seq.get_untracked().wrapping_add(1);
     store.preview_seq.set(seq);
     let name = path.rsplit('/').next().unwrap_or(&path).to_string();
-    store.preview.set(Some(PreviewState::loading(
-        seq,
-        shown,
-        name.clone(),
-        size.unwrap_or(0),
-    )));
+    store
+        .preview
+        .set(Some(PreviewState::loading(seq, shown, name.clone(), size)));
     if !ctx.send(Cmd::LoadWorkspacePreview {
         seq,
         run_id,
@@ -188,7 +188,52 @@ pub(crate) fn open_remote(
             },
         );
     }
-    open_modal(cx, store, ctx, seq);
+    open_modal(cx, store, ctx, seq, document_size(), Shape::Document);
+}
+
+/// Open a picture that is already IN the transcript — one the person
+/// attached, or one a run produced — in the preview window (operator ask
+/// 2026-11-17: a click on it opens it). The in-feed block is 14 rows of
+/// a bitmap cut down for that size, so the window does not reuse it: the
+/// worker fetches the artifact again and decodes it at the preview
+/// ceiling (`Cmd::LoadArtifactPreview`).
+///
+/// The window is a [`Shape::Picture`]: it takes the whole terminal.
+///
+/// `cx` is the ROOT scope: the pane that hears the click is rebuilt on
+/// every phase change, and a window that closed by itself when the run
+/// finished would be a bug.
+pub(crate) fn open_artifact(
+    cx: Scope,
+    store: Store,
+    ctx: &UiCtx,
+    run_id: String,
+    artifact_id: String,
+    name: String,
+) {
+    let seq = store.preview_seq.get_untracked().wrapping_add(1);
+    store.preview_seq.set(seq);
+    store.preview.set(Some(PreviewState::loading(
+        seq,
+        artifact_id.clone(),
+        name.clone(),
+        None,
+    )));
+    if !ctx.send(Cmd::LoadArtifactPreview {
+        seq,
+        run_id,
+        artifact_id,
+        name,
+    }) {
+        crate::runner::apply_preview(
+            &store,
+            seq,
+            PreviewBody::Unavailable {
+                reason: "the client's worker thread is not running — restart to preview".into(),
+            },
+        );
+    }
+    open_modal(cx, store, ctx, seq, WHOLE_TERMINAL, Shape::Picture);
 }
 
 /// Closing is just closing: the modal scope's cleanup drops the body
@@ -219,21 +264,37 @@ fn build_rows(lines: &[String], width: i32) -> Vec<Row> {
 }
 
 /// Header: what this file IS, in the order an operator asks it —
-/// name, size, kind, and the caveat when there is one.
+/// name, size, kind, and the caveat when there is one. (The window
+/// draws the two halves itself, so a picture's title can cut the name
+/// and keep the facts — `fit_title`.)
+#[cfg(test)]
 fn header_line(state: &PreviewState) -> String {
+    format!("{}{}", state.name, header_facts(state, false))
+}
+
+/// Everything the header says AFTER the name, each fact led by its
+/// ` · ` separator: the size (when known), the kind, the caveats.
+/// `fetched`: the bytes come from the gateway (a transcript picture),
+/// so the wait is a fetch, not a read of a file on this machine.
+fn header_facts(state: &PreviewState, fetched: bool) -> String {
     // The SIZE comes from the loader's own stat when it has one: the
     // chip's size was measured at attach time and a growing log would
     // otherwise print two different sizes on one line.
     let size = match &state.body {
-        PreviewBody::Text(t) => t.total_bytes,
+        PreviewBody::Text(t) => Some(t.total_bytes),
         _ => state.size,
     };
-    let base = format!("{} · {}", state.name, crate::paths::human_size(size));
+    // An unknown size prints nothing: "0 B" would be a claim.
+    let mut s = match size {
+        Some(n) => format!(" · {}", crate::paths::human_size(n)),
+        None => String::new(),
+    };
     match &state.body {
-        PreviewBody::Loading => format!("{base} · reading…"),
+        PreviewBody::Loading if fetched => s.push_str(" · fetching…"),
+        PreviewBody::Loading => s.push_str(" · reading…"),
         PreviewBody::Text(t) => {
             let kind = if t.utf16 { "UTF-16 text" } else { "text" };
-            let mut s = format!("{base} · {kind} · {} lines", t.lines.len());
+            s.push_str(&format!(" · {kind} · {} lines", t.lines.len()));
             if t.truncated {
                 s.push_str(&format!(
                     " · showing the first {} of {}",
@@ -247,31 +308,83 @@ fn header_line(state: &PreviewState) -> String {
             if t.ansi_stripped {
                 s.push_str(" · ANSI color codes hidden");
             }
-            s
         }
         PreviewBody::Image(i) => {
-            format!("{base} · {} {}×{}", i.format, i.source_px.0, i.source_px.1)
+            s.push_str(&format!(
+                " · {} {}×{}",
+                i.format, i.source_px.0, i.source_px.1
+            ));
         }
-        PreviewBody::Unavailable { .. } => format!("{base} · no preview"),
+        PreviewBody::Unavailable { .. } => s.push_str(" · no preview"),
+    }
+    s
+}
+
+/// A picture's title in `width` columns. When it does not fit, the NAME
+/// takes the ellipsis and the facts stay whole: the size and the pixel
+/// dimensions are what this window adds to the transcript, and a long
+/// file name would otherwise push exactly those off the row. Below a
+/// readable name the row falls back to cutting its end.
+fn fit_title(name: &str, facts: &str, width: i32) -> String {
+    let full = format!("{name}{facts}");
+    if text::width(&full) <= width {
+        return full;
+    }
+    let room = width - text::width(facts);
+    if room >= TITLE_MIN_NAME_W {
+        format!("{}{facts}", text::truncate_ellipsis(name, room))
+    } else {
+        text::truncate_ellipsis(&full, width.max(4))
     }
 }
 
-/// Open the modal over whatever `store.preview` currently holds.
-///
-/// `seq` identifies the preview this modal belongs to: the scope
-/// cleanup (which fires on EVERY close — Esc, quit, another modal
-/// taking the slot) drops the body only while that seq is still the
-/// open one, so a preview opened over a preview is never wiped by the
-/// outgoing modal's cleanup.
-fn open_modal(cx: Scope, store: Store, ctx: &UiCtx, seq: u64) {
-    let ctx2 = ctx.clone();
+/// Fewest columns of a name worth keeping in front of the facts.
+const TITLE_MIN_NAME_W: i32 = 8;
+
+/// How the window is laid out around its body.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Shape {
+    /// A staged file or a workspace file — text more often than not:
+    /// air between the title, the body and the hint, the engine's
+    /// see-through panel, a 100-column cap.
+    Document,
+    /// A picture opened from the transcript: every row and column goes
+    /// to the picture. The WHOLE terminal ([`WHOLE_TERMINAL`]), no air
+    /// rows, the picture centred, and a SOLID ground — the engine's
+    /// panel is a see-through scrim, and the thumbnail this window was
+    /// opened from sits right under it (a ghost of it showed beside the
+    /// picture).
+    Picture,
+}
+
+impl Shape {
+    /// Rows the window spends on itself: the panel's padding (1 above,
+    /// 1 below), the title row, the hint row, and for a document the two
+    /// rows of air between the three.
+    fn chrome_h(self) -> i32 {
+        match self {
+            Shape::Document => CHROME_H,
+            Shape::Picture => PICTURE_CHROME_H,
+        }
+    }
+}
+
+/// Rows a DOCUMENT window spends on itself around the body: the panel's
+/// padding (1 above, 1 below), then the title row, the hint row and the
+/// two rows of air between the three. A picture window has no air rows.
+const CHROME_H: i32 = 6;
+const PICTURE_CHROME_H: i32 = 4;
+
+/// The window a DOCUMENT gets, for the current terminal. As big as the
+/// terminal comfortably allows: a preview that shows six lines of a
+/// document is not a preview. Never WIDER or TALLER than the terminal,
+/// though — the engine clamps an oversized request to the viewport
+/// (`modal_bounds`), and a request the panel cannot honor makes every
+/// width computed from it a lie. Capped at 100 columns: text wider than
+/// that stops reading as lines.
+fn document_size() -> Size {
     let vp = abstracttui::app::current_viewport();
-    // As big as the terminal comfortably allows: a preview that shows
-    // six lines of a document is not a preview. Never WIDER or TALLER
-    // than the terminal, though — the engine clamps an oversized
-    // request to the viewport (`modal_bounds`), and a request the panel
-    // cannot honor makes every width computed from it a lie.
-    let size = Size::new(
+    Size::new(
         if vp.w <= 40 {
             vp.w.max(1)
         } else {
@@ -282,8 +395,47 @@ fn open_modal(cx: Scope, store: Store, ctx: &UiCtx, seq: u64) {
         } else {
             (vp.h - 4).min(40)
         },
-    );
-    ctx.open_modal(cx, size, move |mcx| {
+    )
+}
+
+/// The size a picture window asks for: more than any terminal has, so
+/// the engine clamps it to the terminal — at open and again on every
+/// resize (`modal_bounds`), which a size computed once at open would
+/// not follow. A picture is drawn with a few pixels per cell, so every
+/// row and column is detail the person can see: on an 80x24 terminal a
+/// window with margins showed the picture no larger than the 14-row
+/// block it was opened from. A window that stops short of the edges
+/// also leaves slivers of the transcript, and of that very block,
+/// around the picture.
+const WHOLE_TERMINAL: Size = Size::new(10_000, 10_000);
+
+/// Contain-fit a picture of `px` pixels into `avail_w` x `avail_h`
+/// CELLS, as `(columns, rows)`. A cell is about 1 wide by 2 tall, so
+/// the displayed aspect is `columns / (2 * rows)`: fit the height first,
+/// then clamp on the width. The ONE formula behind the in-feed image
+/// block, its click target and this window's picture — three copies of
+/// it could disagree about where a picture ends.
+pub(crate) fn contain_fit_cells(px: (u32, u32), avail_w: i32, avail_h: i32) -> (i32, i32) {
+    let aspect = px.0.max(1) as f64 / px.1.max(1) as f64;
+    let mut rows = avail_h.max(1);
+    let mut cols = ((2.0 * aspect * rows as f64).round() as i32).max(1);
+    if cols > avail_w.max(1) {
+        cols = avail_w.max(1);
+        rows = ((cols as f64 / (2.0 * aspect)).round() as i32).clamp(1, rows);
+    }
+    (cols, rows)
+}
+
+/// Open the modal over whatever `store.preview` currently holds.
+///
+/// `seq` identifies the preview this modal belongs to: the scope
+/// cleanup (which fires on EVERY close — Esc, quit, another modal
+/// taking the slot) drops the body only while that seq is still the
+/// open one, so a preview opened over a preview is never wiped by the
+/// outgoing modal's cleanup.
+fn open_modal(cx: Scope, store: Store, ctx: &UiCtx, seq: u64, size: Size, shape: Shape) {
+    let ctx2 = ctx.clone();
+    let build = move |mcx: Scope| {
         // Free the body when this modal dies, whatever kills it. A
         // preview left resident behind an unrelated modal retains its
         // decoded bitmap (or 512 KB of lines) with no reader.
@@ -313,10 +465,11 @@ fn open_modal(cx: Scope, store: Store, ctx: &UiCtx, seq: u64) {
         // Panel padding is 1 on each side (engine); this column adds
         // none, so a narrow terminal spends its columns on the file.
         let content_w = move |vp: Size| (size.w.min(vp.w) - 2).max(4);
-        // Body rows = panel height − padding(2) − title(1) − hint(1) −
-        // the two gaps. Used for paging and the scroll clamp; the draw
-        // always uses the true rect.
-        let body_h = move || (size.h.min(vp_sig.get_untracked().h) - 6).max(1) as usize;
+        // Body rows = panel height − the window's own rows
+        // (`Shape::chrome_h`). Used for paging and the scroll clamp; the
+        // draw always uses the true rect.
+        let body_h =
+            move || (size.h.min(vp_sig.get_untracked().h) - shape.chrome_h()).max(1) as usize;
         // Wrapped rows are derived from the body and the width alone,
         // so scrolling never re-wraps the document (a 512 KB file would
         // otherwise re-wrap on every arrow key).
@@ -347,8 +500,49 @@ fn open_modal(cx: Scope, store: Store, ctx: &UiCtx, seq: u64) {
                 *v = (*v as i64 + delta).clamp(0, max_top() as i64) as usize;
             });
         };
-        Element::new()
-            .style(LayoutStyle::column().gap(1))
+        let picture = shape == Shape::Picture;
+        // A picture window covers the whole terminal, the activity strip
+        // included — and that strip is where a run parked on the person
+        // says so ("⏸ approval needed … press Enter"). The prompt itself
+        // waits for this window to close (`wire_wait_modals`), so with
+        // the strip hidden nothing on screen said the run was waiting.
+        // The hint row says it instead. A memo: the fold changes on
+        // every streamed record, the answer to "is it waiting" rarely.
+        let waiting: abstracttui::reactive::Memo<Option<&'static str>> = mcx.memo(move || {
+            if !picture {
+                return None;
+            }
+            store.fold.with(|f| {
+                f.pending_wait.as_ref().map(|w| match &w.kind {
+                    crate::transcript::WaitKind::Approval { .. } => {
+                        "⏸ approval needed · Esc closes this and opens the prompt"
+                    }
+                    crate::transcript::WaitKind::Ask { .. } => {
+                        "⏸ the agent asked a question · Esc closes this and opens it"
+                    }
+                })
+            })
+        });
+        let mut window = Element::new().style(if picture {
+            // Fill the panel: the solid ground below must cover every
+            // cell the panel shows, not only the cells the rows use.
+            LayoutStyle::column()
+                .width(Dimension::Percent(1.0))
+                .height(Dimension::Percent(1.0))
+        } else {
+            LayoutStyle::column().gap(1)
+        });
+        if picture {
+            window = window.draw(|canvas, rect| {
+                let t = abstracttui::app::current_theme().tokens;
+                canvas.fill_styled(
+                    rect,
+                    ' ',
+                    &abstracttui::render::Style::new().fg(t.text).bg(t.bg),
+                );
+            });
+        }
+        window
             .focusable()
             .autofocus()
             // The wheel anywhere on the preview scrolls it, three rows a
@@ -380,14 +574,21 @@ fn open_modal(cx: Scope, store: Store, ctx: &UiCtx, seq: u64) {
             .shortcut(KeyChord::plain(Key::End), move |_| top.set(max_top()))
             .child(dyn_view(LayoutStyle::line(1).shrink(0.0), move || {
                 let t2 = abstracttui::app::current_theme().tokens;
-                let title = store
+                let (name, facts) = store
                     .preview
-                    .with(|p| p.as_ref().map(header_line))
-                    .unwrap_or_else(|| "preview".into());
+                    .with(|p| {
+                        p.as_ref()
+                            .map(|s| (s.name.clone(), header_facts(s, picture)))
+                    })
+                    .unwrap_or_else(|| ("preview".into(), String::new()));
                 Element::new()
                     .style(LayoutStyle::line(1).shrink(0.0))
                     .draw(move |canvas, rect| {
-                        let fitted = text::truncate_ellipsis(&title, rect.w.max(4));
+                        let fitted = if picture {
+                            fit_title(&name, &facts, rect.w.max(4))
+                        } else {
+                            text::truncate_ellipsis(&format!("{name}{facts}"), rect.w.max(4))
+                        };
                         canvas.print(
                             Point::new(rect.x, rect.y),
                             &fitted,
@@ -404,9 +605,12 @@ fn open_modal(cx: Scope, store: Store, ctx: &UiCtx, seq: u64) {
                     let kind = store.preview.with(|p| p.as_ref().map(kind_of));
                     match kind {
                         None => Element::new().build(),
+                        Some(Kind::Loading) if picture => {
+                            note_view("fetching the picture…", t2.text_faint)
+                        }
                         Some(Kind::Loading) => note_view("reading the file…", t2.text_faint),
                         Some(Kind::Unavailable(reason)) => note_view(&reason, t2.text_muted),
-                        Some(Kind::Image(bitmap)) => image_view(bitmap),
+                        Some(Kind::Image(bitmap)) => image_view(bitmap, picture),
                         Some(Kind::Text) => text_view(doc.get(), top.get(), t2),
                     }
                 },
@@ -416,28 +620,29 @@ fn open_modal(cx: Scope, store: Store, ctx: &UiCtx, seq: u64) {
                 let is_text = store
                     .preview
                     .with(|p| matches!(p.as_ref().map(|s| &s.body), Some(PreviewBody::Text(_))));
-                let hint = if is_text {
+                let (hint, ink) = if let Some(waiting) = waiting.get() {
+                    (waiting.to_string(), t2.warn)
+                } else if is_text {
                     let n = doc.with(|d| d.rows.len());
                     let first = (top.get() + 1).min(n.max(1));
-                    format!("row {first}/{n} · ↑↓ PgUp/PgDn Home/End scroll · Esc closes")
+                    (
+                        format!("row {first}/{n} · ↑↓ PgUp/PgDn Home/End scroll · Esc closes"),
+                        t2.text_faint,
+                    )
                 } else {
-                    "Esc closes".to_string()
+                    ("Esc closes".to_string(), t2.text_faint)
                 };
                 Element::new()
                     .style(LayoutStyle::line(1).shrink(0.0))
                     .draw(move |canvas, rect| {
                         let fitted = text::truncate_ellipsis(&hint, rect.w.max(4));
-                        canvas.print(
-                            Point::new(rect.x, rect.y),
-                            &fitted,
-                            t2.text_faint,
-                            Rgba::TRANSPARENT,
-                        );
+                        canvas.print(Point::new(rect.x, rect.y), &fitted, ink, Rgba::TRANSPARENT);
                     })
                     .build()
             }))
             .build()
-    });
+    };
+    ctx.open_modal(cx, size, build);
 }
 
 /// A wrapped one-off note (loading, or the honest refusal).
@@ -497,22 +702,22 @@ fn text_view(doc: Rc<Doc>, top: usize, t: TokenSet) -> View {
 /// in-feed image block (`ui::transcript_view::image_block`) — half
 /// blocks / quadrants / sextants / braille, chosen from LIVE caps at
 /// draw time so a probe upgrade mid-session re-renders honestly.
-fn image_view(bitmap: Arc<abstracttui::widgets::Bitmap>) -> View {
+/// `centred`: a picture window puts it in the middle of its width (a
+/// portrait photo alone in the left corner of a whole terminal reads as
+/// a layout fault); a document window keeps it at the left, under the
+/// title.
+fn image_view(bitmap: Arc<abstracttui::widgets::Bitmap>, centred: bool) -> View {
     Element::new()
         .style(LayoutStyle::default().grow(1.0).basis(Dimension::Cells(0)))
         .draw(move |canvas, rect| {
-            let (bw, bh) = (bitmap.width().max(1) as f64, bitmap.height().max(1) as f64);
-            // A cell is ~1 wide x 2 tall, so displayed aspect is
-            // cols / (2*rows) — fit height first, then clamp on width.
-            let aspect = bw / bh;
-            let mut rows = rect.h.max(1);
-            let mut cols = ((2.0 * aspect * rows as f64).round() as i32).max(1);
-            if cols > rect.w.max(1) {
-                cols = rect.w.max(1);
-                rows = ((cols as f64 / (2.0 * aspect)).round() as i32).clamp(1, rows);
-            }
+            let (cols, rows) = contain_fit_cells((bitmap.width(), bitmap.height()), rect.w, rect.h);
             let caps = abstracttui::app::current_caps();
-            let target = Rect::new(rect.x, rect.y, cols, rows);
+            let x = if centred {
+                rect.x + (rect.w - cols).max(0) / 2
+            } else {
+                rect.x
+            };
+            let target = Rect::new(x, rect.y, cols, rows);
             for patch in abstracttui::gfx::mosaic::render_to_cells(&bitmap, target, &caps) {
                 canvas.put(patch.pos, patch.ch, patch.fg, patch.bg);
             }
@@ -573,7 +778,7 @@ mod tests {
             seq: 1,
             path: "/x/big.log".into(),
             name: "big.log".into(),
-            size: 3 * 1024 * 1024,
+            size: Some(3 * 1024 * 1024),
             body: PreviewBody::Text(crate::preview::TextPreview {
                 lines: vec!["a".into(), "b".into()],
                 shown_bytes: 512 * 1024,
@@ -592,13 +797,61 @@ mod tests {
     }
 
     #[test]
+    fn a_size_nobody_measured_is_not_printed_as_zero() {
+        // A picture opened from the transcript has no size until its
+        // bytes arrive; "0 B" would be a claim about the file.
+        let mut state = PreviewState::loading(7, "art".into(), "generated image".into(), None);
+        assert_eq!(header_line(&state), "generated image · reading…");
+        state.body = PreviewBody::Unavailable {
+            reason: "gone".into(),
+        };
+        assert_eq!(header_line(&state), "generated image · no preview");
+        // Once it is known, it is said.
+        state.size = Some(1536);
+        assert_eq!(header_line(&state), "generated image · 1.5 KB · no preview");
+    }
+
+    #[test]
+    fn contain_fit_keeps_the_aspect_inside_the_cells_it_is_given() {
+        // A cell is 1 wide by 2 tall: a square picture is twice as many
+        // columns as rows.
+        assert_eq!(contain_fit_cells((100, 100), 200, 14), (28, 14));
+        // 3:2 in the 14-row transcript block.
+        assert_eq!(contain_fit_cells((96, 64), 200, 14), (42, 14));
+        // Too wide for the columns: the width clamps and the rows follow.
+        assert_eq!(contain_fit_cells((1000, 100), 80, 14), (80, 4));
+        // Degenerate inputs never yield an empty or negative rectangle.
+        assert_eq!(contain_fit_cells((0, 0), 0, 0), (1, 1));
+        assert_eq!(contain_fit_cells((1, 5000), 10, 10), (1, 10));
+    }
+
+    #[test]
+    fn a_picture_title_cuts_the_name_and_keeps_the_facts() {
+        let name = "Screenshot 2026-11-17 at 2.09.07 AM.png";
+        let facts = " · 1.3 MB · PNG 3024×1964";
+        // Room for everything: nothing is cut.
+        assert_eq!(fit_title(name, facts, 80), format!("{name}{facts}"));
+        // 58 columns (a 60-column terminal): the name takes the cut.
+        let cut = fit_title(name, facts, 58);
+        assert_eq!(text::width(&cut), 58);
+        assert!(cut.ends_with(facts), "{cut}");
+        assert!(cut.starts_with("Screenshot 2026-11-17"), "{cut}");
+        assert!(cut.contains('…'), "{cut}");
+        // No room for a readable name in front of the facts: the row
+        // falls back to cutting its end, and never overflows.
+        let tiny = fit_title(name, facts, 20);
+        assert!(text::width(&tiny) <= 20, "{tiny}");
+        assert!(tiny.starts_with("Screenshot"), "{tiny}");
+    }
+
+    #[test]
     fn header_names_the_pixel_size_of_a_picture() {
         let bitmap = abstracttui::widgets::Bitmap::from_fn(4, 2, |_, _| Rgba::rgb(1, 2, 3));
         let state = PreviewState {
             seq: 2,
             path: "/x/p.png".into(),
             name: "p.png".into(),
-            size: 2048,
+            size: Some(2048),
             body: PreviewBody::Image(crate::preview::ImagePreview {
                 bitmap: Arc::new(bitmap),
                 source_px: (4032, 3024),

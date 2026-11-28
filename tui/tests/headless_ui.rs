@@ -9355,6 +9355,743 @@ fn clicking_the_x_unstages_that_chip_and_only_that_one() {
     std::fs::remove_dir_all(&dir_b).ok();
 }
 
+// --- a picture in the transcript opens in the preview window ---------------
+//
+// Operator ask 2026-11-17: "open an attachment in a modal window […] if
+// i click on it". The in-feed block is 14 rows; the window is as large
+// as the terminal can show that picture, and its pixels are fetched
+// again at the preview ceiling.
+//
+// Every test here turns SCREEN SELECTION on, as `run_tui` does at boot
+// and this harness does not: a drag over the transcript selects text,
+// and a target as large as a picture has to live with that (the first
+// version opened on the press and took every drag that started on it).
+
+/// The 96x64 reference PNG the image pipeline tests decode.
+fn reference_png() -> Vec<u8> {
+    let b64: String = include_str!("fixtures/progressive_jpeg_ref_png.b64")
+        .chars()
+        .filter(|c| !c.is_ascii_whitespace())
+        .collect();
+    abstracttui::gfx::base64::decode(&b64).expect("fixture is valid base64")
+}
+
+fn reference_bitmap() -> abstracttui::widgets::Bitmap {
+    abstracttui::gfx::decode_image(&reference_png()).expect("fixture decodes")
+}
+
+/// A harness the way the app boots: screen selection on.
+fn picture_harness(size: Size) -> Harness {
+    let mut h = harness_sized(size);
+    h.turn();
+    abstracttui::app::selection::selection().set_enabled(true);
+    h
+}
+
+/// Put one picture in the transcript the way a sent attachment lands:
+/// the item, and (when there is one) the bitmap its fetch answered with.
+fn show_transcript_image(
+    h: &mut Harness,
+    artifact_id: &str,
+    label: &str,
+    bitmap: Option<abstracttui::widgets::Bitmap>,
+) {
+    h.store.fold.update(|f| {
+        f.push_item(abstractcode::transcript::Item::user("look at this".into()));
+        f.push_item(abstractcode::transcript::Item::Image {
+            run_id: "session_memory_acode-test-session".into(),
+            artifact_id: artifact_id.into(),
+            label: label.into(),
+        });
+    });
+    if let Some(bitmap) = bitmap {
+        h.store.upsert_image(abstractcode::store::ImageEntry {
+            artifact_id: artifact_id.into(),
+            bitmap: Some(std::sync::Arc::new(bitmap)),
+            error: String::new(),
+        });
+    }
+    for _ in 0..3 {
+        h.turn();
+    }
+}
+
+/// A row is blank when its first 40 cells are — the scrollbar at the
+/// right edge puts a glyph on every row of the pane.
+fn row_is_blank(line: &str) -> bool {
+    line.chars().take(40).all(char::is_whitespace)
+}
+
+/// (title row, the first row with content under it) of the transcript
+/// image titled `label`: the picture's first row, or the line that says
+/// why there is no picture.
+fn locate_picture(screen: &str, label: &str) -> (usize, usize) {
+    let lines: Vec<&str> = screen.lines().collect();
+    let title = lines
+        .iter()
+        .position(|l| l.contains(label))
+        .unwrap_or_else(|| panic!("no title row for {label:?}:\n{screen}"));
+    let top = (title + 1..lines.len())
+        .find(|&r| !row_is_blank(lines[r]))
+        .unwrap_or_else(|| panic!("nothing under {label:?}:\n{screen}"));
+    (title, top)
+}
+
+fn take_artifact_preview(h: &mut Harness) -> (u64, String, String, String) {
+    match h.find_cmd(|c| matches!(c, Cmd::LoadArtifactPreview { .. })) {
+        Some(Cmd::LoadArtifactPreview {
+            seq,
+            run_id,
+            artifact_id,
+            name,
+        }) => (seq, run_id, artifact_id, name),
+        other => panic!("expected Cmd::LoadArtifactPreview, got {other:?}"),
+    }
+}
+
+fn no_artifact_preview(h: &mut Harness) -> bool {
+    h.find_cmd(|c| matches!(c, Cmd::LoadArtifactPreview { .. }))
+        .is_none()
+}
+
+/// The worker's answer for the reference picture, posted the way the
+/// worker posts it.
+fn deliver_reference_picture(h: &Harness, seq: u64, name: &str) -> u64 {
+    let bytes = reference_png();
+    let total = bytes.len() as u64;
+    let body = abstractcode::preview::load_bytes(&bytes, "image/png", name, total);
+    abstractcode::runner::apply_fetched_preview(&h.store, seq, Some(total), body);
+    total
+}
+
+/// A left drag: press at `from`, move through `via`, release at `to`
+/// (0-based `(row, col)` cells).
+fn drag_cells(h: &mut Harness, from: (usize, usize), via: (usize, usize), to: (usize, usize)) {
+    let sgr = |code: u8, (row, col): (usize, usize), last: char| {
+        format!("\x1b[<{code};{};{}{last}", col + 1, row + 1)
+    };
+    h.term.push_input(sgr(0, from, 'M').as_bytes());
+    h.turn();
+    for cell in [via, to] {
+        h.term.push_input(sgr(32, cell, 'M').as_bytes());
+        h.turn();
+    }
+    h.term.push_input(sgr(0, to, 'm').as_bytes());
+    h.turn();
+    h.turn();
+}
+
+#[test]
+fn clicking_a_transcript_picture_opens_it_in_the_preview_window() {
+    let mut h = picture_harness(Size::new(100, 30));
+    show_transcript_image(
+        &mut h,
+        "art-shot",
+        "attached image: shot.png",
+        Some(reference_bitmap()),
+    );
+    let screen = h.turn();
+    let (_, top) = locate_picture(&screen, "attached image: shot.png");
+    // Inside the drawn picture: 96x64 at 14 rows is 42 columns wide.
+    click_cell(&mut h, top + 3, 5);
+    let screen = h.turn();
+    assert!(
+        h.ctx.modal.borrow().is_some(),
+        "a click on the picture opens the window:\n{screen}"
+    );
+    assert!(
+        screen.contains("shot.png · fetching…") && screen.contains("fetching the picture"),
+        "the window opens at once, on the loading state:\n{screen}"
+    );
+    // The window's ground is SOLID. The engine's panel is a see-through
+    // scrim and the thumbnail lies right under this cell: its colours
+    // showed through beside the picture.
+    let ground = h
+        .term
+        .screen()
+        .screenshot()
+        .cell(5, top as i32 + 3)
+        .and_then(|c| c.bg());
+    assert_eq!(
+        ground,
+        Some(abstracttui::app::current_theme().tokens.bg),
+        "the cell over the thumbnail is the window's own ground"
+    );
+    // The window asks the worker for THIS artifact, on its owning run,
+    // and is titled with the file's own name.
+    let (seq, run_id, artifact_id, name) = take_artifact_preview(&mut h);
+    assert_eq!(artifact_id, "art-shot");
+    assert_eq!(run_id, "session_memory_acode-test-session");
+    assert_eq!(name, "shot.png");
+    let total = deliver_reference_picture(&h, seq, &name);
+    let screen = h.turn();
+    let lines: Vec<&str> = screen.lines().collect();
+    let title = lines
+        .iter()
+        .position(|l| l.contains("PNG 96×64"))
+        .unwrap_or_else(|| panic!("the title names what the picture is:\n{screen}"));
+    assert!(
+        lines[title].contains(&format!(
+            "shot.png · {} · PNG 96×64",
+            abstractcode::paths::human_size(total)
+        )),
+        "name, the size that arrived, the pixel dimensions:\n{screen}"
+    );
+    assert!(
+        !screen.contains("fetching the picture"),
+        "the loading state is gone:\n{screen}"
+    );
+    // The window is the picture's and takes the whole terminal: on
+    // 100x30, 26 rows of picture between the title and the hint, where
+    // the transcript block shows 14 — and nothing of the transcript is
+    // left showing around it.
+    let hint = lines
+        .iter()
+        .position(|l| l.contains("Esc closes"))
+        .unwrap_or_else(|| panic!("the hint row:\n{screen}"));
+    assert_eq!(hint - title - 1, 26, "rows of picture:\n{screen}");
+    assert_eq!((title, hint), (1, 28), "top to bottom:\n{screen}");
+    assert!(
+        !screen.contains("look at this") && !screen.contains("attached image:"),
+        "the transcript is covered:\n{screen}"
+    );
+    // 78 columns of picture, centred in the 98 the window has.
+    let row = lines[title + 5];
+    let ink: Vec<usize> = row
+        .chars()
+        .enumerate()
+        .filter(|(_, c)| !c.is_whitespace())
+        .map(|(i, _)| i)
+        .collect();
+    assert_eq!(
+        (ink[0], ink[ink.len() - 1]),
+        (11, 88),
+        "the picture's columns:\n{screen}"
+    );
+    h.press_escape();
+    let screen = h.turn();
+    assert!(
+        h.ctx.modal.borrow().is_none(),
+        "Esc closes the window:\n{screen}"
+    );
+    assert!(
+        h.store.preview.with_untracked(|p| p.is_none()),
+        "and frees the decoded picture"
+    );
+}
+
+#[test]
+fn a_drag_that_starts_on_a_picture_or_its_title_opens_nothing() {
+    let mut h = picture_harness(Size::new(100, 30));
+    show_transcript_image(
+        &mut h,
+        "art-shot",
+        "attached image: shot.png",
+        Some(reference_bitmap()),
+    );
+    let screen = h.turn();
+    let (title, top) = locate_picture(&screen, "attached image: shot.png");
+    // From the picture, down and to the right, release still on it.
+    drag_cells(&mut h, (top + 2, 5), (top + 4, 20), (top + 6, 35));
+    let screen = h.turn();
+    assert!(
+        h.ctx.modal.borrow().is_none(),
+        "a drag from the picture is a selection, not a click:\n{screen}"
+    );
+    assert!(no_artifact_preview(&mut h), "and nothing is fetched");
+    h.press_escape();
+    h.turn();
+    // Across the words of the title: the file name is text a person
+    // selects.
+    let col = screen.lines().nth(title).unwrap().find("attached").unwrap();
+    drag_cells(&mut h, (title, col), (title, col + 6), (title, col + 14));
+    let screen = h.turn();
+    assert!(
+        h.ctx.modal.borrow().is_none(),
+        "a drag across the title is a selection too:\n{screen}"
+    );
+    assert!(no_artifact_preview(&mut h), "and nothing is fetched");
+    h.press_escape();
+    h.turn();
+    // A press that returns to the cell it started on IS a click.
+    click_cell(&mut h, title, col + 2);
+    assert!(
+        h.ctx.modal.borrow().is_some(),
+        "the title still opens on a click"
+    );
+}
+
+#[test]
+fn a_double_click_does_not_close_the_window_it_opened() {
+    // People double-click things to open them. The first version's
+    // window sat in the middle of the screen, so the second press landed
+    // outside it and closed it: it opened and vanished in one gesture.
+    // The window takes the whole terminal — there is no outside.
+    let mut h = picture_harness(Size::new(100, 30));
+    let tall =
+        abstracttui::widgets::Bitmap::from_fn(40, 160, |_, y| Rgba::rgb(200, (y % 255) as u8, 40));
+    show_transcript_image(&mut h, "art-tall", "attached image: tall.png", Some(tall));
+    let screen = h.turn();
+    let (_, top) = locate_picture(&screen, "attached image: tall.png");
+    click_cell(&mut h, top + 3, 3);
+    click_cell(&mut h, top + 3, 3);
+    let screen = h.turn();
+    assert!(
+        h.ctx.modal.borrow().is_some(),
+        "the second click of a double-click leaves it open:\n{screen}"
+    );
+    let (first, _, _, _) = take_artifact_preview(&mut h);
+    assert!(
+        no_artifact_preview(&mut h),
+        "and opens nothing a second time"
+    );
+    assert_eq!(
+        h.store
+            .preview
+            .with_untracked(|p| p.as_ref().map(|s| s.seq)),
+        Some(first)
+    );
+    // Every corner of the terminal is the window: no press closes it.
+    for (row, col) in [(0, 0), (0, 99), (29, 0), (29, 99)] {
+        click_cell(&mut h, row, col);
+    }
+    assert!(h.ctx.modal.borrow().is_some(), "no outside to press");
+    h.press_escape();
+    h.turn();
+    assert!(h.ctx.modal.borrow().is_none(), "Esc closes it");
+}
+
+#[test]
+fn only_the_cells_the_picture_drew_and_its_title_are_targets() {
+    let mut h = picture_harness(Size::new(100, 30));
+    // 300x30: wider than the pane, so it is drawn across the whole
+    // width on a few rows — the rest of the 14-row block is empty.
+    let strip =
+        abstracttui::widgets::Bitmap::from_fn(300, 30, |x, _| Rgba::rgb((x % 255) as u8, 120, 200));
+    show_transcript_image(
+        &mut h,
+        "art-strip",
+        "attached image: strip.png",
+        Some(strip),
+    );
+    let screen = h.turn();
+    let (title, top) = locate_picture(&screen, "attached image: strip.png");
+    let lines: Vec<&str> = screen.lines().collect();
+    let drawn = (top..lines.len())
+        .take_while(|&r| !row_is_blank(lines[r]))
+        .count();
+    assert!(
+        (2..14).contains(&drawn),
+        "the strip leaves empty rows in its block ({drawn} drawn):\n{screen}"
+    );
+    // The empty rows of the block, the air row above the title, and the
+    // title row past its words: transcript background.
+    click_cell(&mut h, top + drawn + 1, 5);
+    click_cell(&mut h, top + 12, 5);
+    click_cell(&mut h, title - 1, 5);
+    click_cell(&mut h, title, 60);
+    let screen = h.turn();
+    assert!(
+        h.ctx.modal.borrow().is_none(),
+        "only the picture and its title are targets:\n{screen}"
+    );
+    assert!(no_artifact_preview(&mut h), "and nothing is fetched");
+    // Its last drawn row is the picture.
+    click_cell(&mut h, top + drawn - 1, 5);
+    assert!(h.ctx.modal.borrow().is_some(), "the last drawn row opens");
+    h.press_escape();
+    h.turn();
+    assert!(h.ctx.modal.borrow().is_none());
+
+    // A picture narrower than the pane: the same rows, right of its
+    // last column (42), are background as well.
+    let mut h = picture_harness(Size::new(100, 30));
+    show_transcript_image(
+        &mut h,
+        "art-shot",
+        "attached image: shot.png",
+        Some(reference_bitmap()),
+    );
+    let screen = h.turn();
+    let (_, top) = locate_picture(&screen, "attached image: shot.png");
+    click_cell(&mut h, top + 3, 44);
+    assert!(
+        h.ctx.modal.borrow().is_none(),
+        "the cell after the picture's last column opens nothing"
+    );
+    click_cell(&mut h, top + 3, 41);
+    assert!(h.ctx.modal.borrow().is_some(), "its last column opens it");
+}
+
+#[test]
+fn a_title_long_enough_to_wrap_does_not_move_the_click_target() {
+    // 60 columns: this title takes two rows, which pushes the picture
+    // down by one. The target is counted from the END of the item, so
+    // it stays on the picture.
+    let mut h = picture_harness(Size::new(60, 40));
+    let label = "attached image: a screenshot with a name long enough to need a second row.png";
+    show_transcript_image(&mut h, "art-long", label, Some(reference_bitmap()));
+    h.store.fold.update(|f| {
+        f.push_item(abstractcode::transcript::Item::Info {
+            text: "AFTER-THE-PICTURE".into(),
+        });
+    });
+    for _ in 0..3 {
+        h.turn();
+    }
+    let screen = h.turn();
+    let lines: Vec<&str> = screen.lines().collect();
+    let title = lines
+        .iter()
+        .position(|l| l.contains("attached image: a screenshot"))
+        .unwrap_or_else(|| panic!("title:\n{screen}"));
+    assert!(
+        !lines[title].contains("second row.png") && lines[title + 1].contains("row.png"),
+        "the title wraps onto a second row:\n{screen}"
+    );
+    let after = lines
+        .iter()
+        .position(|l| l.contains("AFTER-THE-PICTURE"))
+        .unwrap_or_else(|| panic!("the line after the picture:\n{screen}"));
+    // The picture's last row is the last row with content above that
+    // line; the reference picture fills all 14 rows of its block.
+    let last = (0..after)
+        .rev()
+        .find(|&r| !row_is_blank(lines[r]))
+        .expect("picture rows");
+    let first = last - 13;
+    assert!(first > title + 1, "under both title rows:\n{screen}");
+    for (row, what) in [(last, "last"), (first, "first")] {
+        click_cell(&mut h, row, 5);
+        assert!(
+            h.ctx.modal.borrow().is_some(),
+            "the picture's {what} row opens it:\n{screen}"
+        );
+        assert!(!no_artifact_preview(&mut h));
+        h.press_escape();
+        h.turn();
+        assert!(h.ctx.modal.borrow().is_none());
+    }
+    // The row right above the picture is air.
+    assert!(row_is_blank(lines[first - 1]), "air:\n{screen}");
+    click_cell(&mut h, first - 1, 5);
+    assert!(
+        h.ctx.modal.borrow().is_none(),
+        "the row above the picture opens nothing:\n{screen}"
+    );
+    // The title's SECOND row: only the first row of a title is a target
+    // (a known limit — the picture itself always is one).
+    assert_eq!(first - 2, title + 1, "the title's second row:\n{screen}");
+    click_cell(&mut h, title + 1, 5);
+    assert!(
+        h.ctx.modal.borrow().is_none(),
+        "the title's second row opens nothing:\n{screen}"
+    );
+    click_cell(&mut h, title, 5);
+    assert!(
+        h.ctx.modal.borrow().is_some(),
+        "its first row does:\n{screen}"
+    );
+}
+
+#[test]
+fn a_release_opens_only_the_picture_its_own_press_landed_on() {
+    let mut h = picture_harness(Size::new(100, 30));
+    show_transcript_image(
+        &mut h,
+        "art-shot",
+        "attached image: shot.png",
+        Some(reference_bitmap()),
+    );
+    let screen = h.turn();
+    let (_, top) = locate_picture(&screen, "attached image: shot.png");
+    let cell = (top + 3, 5);
+    let sgr =
+        |(row, col): (usize, usize), last: char| format!("\x1b[<0;{};{}{last}", col + 1, row + 1);
+    // The transcript moves between the press and the release: the run
+    // appends rows, the picture scrolls away, and the cell that was
+    // pressed now shows a line of text. Releasing there is not a click
+    // on the picture.
+    h.term.push_input(sgr(cell, 'M').as_bytes());
+    h.turn();
+    h.store.fold.update(|f| {
+        for i in 0..40 {
+            f.push_item(abstractcode::transcript::Item::Info {
+                text: format!("a line the run appended {i}"),
+            });
+        }
+    });
+    for _ in 0..3 {
+        h.turn();
+    }
+    let screen = h.turn();
+    assert!(
+        !screen.contains("attached image: shot.png"),
+        "the picture scrolled away:\n{screen}"
+    );
+    h.term.push_input(sgr(cell, 'm').as_bytes());
+    h.turn();
+    h.turn();
+    assert!(
+        h.ctx.modal.borrow().is_none(),
+        "a release over other content opens nothing"
+    );
+    assert!(no_artifact_preview(&mut h));
+
+    // A press that ended elsewhere is over: it is not kept for a later
+    // release that lands on the picture without a press of its own (the
+    // button went down outside the terminal's window, say).
+    let mut h = picture_harness(Size::new(100, 30));
+    show_transcript_image(
+        &mut h,
+        "art-shot",
+        "attached image: shot.png",
+        Some(reference_bitmap()),
+    );
+    let screen = h.turn();
+    let (_, top) = locate_picture(&screen, "attached image: shot.png");
+    let cell = (top + 3, 5);
+    h.term.push_input(sgr(cell, 'M').as_bytes());
+    h.turn();
+    h.term.push_input(sgr((top + 3, 70), 'm').as_bytes());
+    h.turn();
+    h.turn();
+    assert!(h.ctx.modal.borrow().is_none(), "released elsewhere");
+    h.term.push_input(sgr(cell, 'm').as_bytes());
+    h.turn();
+    h.turn();
+    assert!(
+        h.ctx.modal.borrow().is_none(),
+        "a release without its own press on the picture opens nothing"
+    );
+    assert!(no_artifact_preview(&mut h));
+}
+
+#[test]
+fn a_run_that_starts_waiting_for_you_says_so_in_the_picture_window() {
+    // The window covers the whole terminal, the activity strip with it —
+    // the line that says an approval is waiting. The prompt itself opens
+    // only once the window closes, so the window has to say it.
+    let mut h = picture_harness(Size::new(100, 30));
+    show_transcript_image(
+        &mut h,
+        "art-shot",
+        "attached image: shot.png",
+        Some(reference_bitmap()),
+    );
+    let screen = h.turn();
+    let (_, top) = locate_picture(&screen, "attached image: shot.png");
+    click_cell(&mut h, top + 3, 5);
+    let (seq, _, _, name) = take_artifact_preview(&mut h);
+    deliver_reference_picture(&h, seq, &name);
+    let screen = h.turn();
+    assert!(screen.contains("Esc closes"), "{screen}");
+    assert!(!screen.contains("approval needed"), "{screen}");
+    let store = h.store;
+    store.phase.set(Phase::Running);
+    store.run_id.set("root".into());
+    store.fold.update(|f| f.begin_run("root"));
+    store.fold.update(|f| {
+        let _ = f.apply(
+            "root",
+            &approval_record(
+                "s1",
+                "tool_approval:k1",
+                serde_json::json!([{"name": "write_file", "arguments": {"path": "a.txt"}}]),
+            ),
+        );
+    });
+    for _ in 0..3 {
+        h.turn();
+    }
+    let screen = h.turn();
+    assert!(
+        screen.contains("PNG 96×64"),
+        "the picture stays up — the person is looking at it:\n{screen}"
+    );
+    assert!(
+        screen.contains("approval needed · Esc closes this and opens the prompt"),
+        "and its hint row says the run is waiting:\n{screen}"
+    );
+    assert!(
+        !screen.contains("approve (a)"),
+        "the prompt does not open over the picture:\n{screen}"
+    );
+    h.press_escape();
+    for _ in 0..3 {
+        h.turn();
+    }
+    let screen = h.turn();
+    assert!(
+        screen.contains("approve (a)"),
+        "closing the picture opens the prompt:\n{screen}"
+    );
+}
+
+#[test]
+fn the_title_opens_a_picture_that_did_not_load_and_the_window_says_why() {
+    let mut h = picture_harness(Size::new(100, 30));
+    // No bitmap: the fetch failed, so there is no picture to click.
+    show_transcript_image(&mut h, "art-big", "attached image: huge.png", None);
+    h.store.upsert_image(abstractcode::store::ImageEntry {
+        artifact_id: "art-big".into(),
+        bitmap: None,
+        error: "image fetch failed: artifact larger than 8388608 bytes".into(),
+    });
+    for _ in 0..2 {
+        h.turn();
+    }
+    let screen = h.turn();
+    let (title, top) = locate_picture(&screen, "attached image: huge.png");
+    assert!(
+        screen
+            .lines()
+            .nth(top)
+            .unwrap()
+            .contains("image fetch failed"),
+        "the reason is on the line under the title:\n{screen}"
+    );
+    // That line is text, never a target.
+    click_cell(&mut h, top, 5);
+    assert!(
+        h.ctx.modal.borrow().is_none(),
+        "the error line opens nothing:\n{screen}"
+    );
+    let col = screen.lines().nth(title).unwrap().find("attached").unwrap();
+    click_cell(&mut h, title, col + 2);
+    let screen = h.turn();
+    assert!(
+        h.ctx.modal.borrow().is_some(),
+        "the title is the target when there is no picture:\n{screen}"
+    );
+    let (seq, _, artifact_id, _) = take_artifact_preview(&mut h);
+    assert_eq!(artifact_id, "art-big");
+    // The fetch fails again: the window carries the reason, and no size
+    // it never learned.
+    abstractcode::runner::apply_fetched_preview(
+        &h.store,
+        seq,
+        None,
+        abstractcode::preview::PreviewBody::Unavailable {
+            reason: "could not fetch this picture from the gateway: gateway HTTP 404: gone".into(),
+        },
+    );
+    let screen = h.turn();
+    assert!(screen.contains("gateway HTTP 404"), "{screen}");
+    assert!(
+        screen.contains("huge.png · no preview"),
+        "an unknown size is not printed:\n{screen}"
+    );
+}
+
+#[test]
+fn a_narrow_terminal_keeps_the_size_and_the_pixel_dimensions_in_the_title() {
+    // 60 columns and a macOS screenshot name: the name is cut, the
+    // facts the window adds are not.
+    let mut h = picture_harness(Size::new(60, 30));
+    let label = "attached image: Screenshot 2026-11-17 at 2.09.07 AM.png";
+    show_transcript_image(&mut h, "art-shot", label, Some(reference_bitmap()));
+    let screen = h.turn();
+    let (_, top) = locate_picture(&screen, "attached image: Screenshot");
+    click_cell(&mut h, top + 3, 5);
+    let (seq, _, _, name) = take_artifact_preview(&mut h);
+    assert_eq!(name, "Screenshot 2026-11-17 at 2.09.07 AM.png");
+    let total = deliver_reference_picture(&h, seq, &name);
+    let screen = h.turn();
+    let title = screen
+        .lines()
+        .find(|l| l.contains("PNG 96×64"))
+        .unwrap_or_else(|| panic!("the pixel dimensions survive:\n{screen}"));
+    assert!(
+        title.contains(&abstractcode::paths::human_size(total)),
+        "and the size:\n{screen}"
+    );
+    assert!(
+        title.contains("Screenshot 2026-11-17") && title.contains('…'),
+        "the name takes the ellipsis:\n{screen}"
+    );
+}
+
+#[test]
+fn a_late_picture_never_fills_the_window_of_a_newer_one() {
+    // Two pictures opened in quick succession: the first fetch answers
+    // LAST. Its body — and its byte count — belong to a window that is
+    // gone, and must not land in the one that replaced it.
+    let mut h = picture_harness(Size::new(100, 50));
+    show_transcript_image(
+        &mut h,
+        "art-one",
+        "attached image: one.png",
+        Some(reference_bitmap()),
+    );
+    show_transcript_image(
+        &mut h,
+        "art-two",
+        "attached image: two.png",
+        Some(reference_bitmap()),
+    );
+    let screen = h.turn();
+    let (_, top) = locate_picture(&screen, "attached image: one.png");
+    click_cell(&mut h, top + 3, 5);
+    let (first_seq, _, first_id, name) = take_artifact_preview(&mut h);
+    assert_eq!(first_id, "art-one");
+    h.press_escape();
+    let screen = h.turn();
+    let (_, top) = locate_picture(&screen, "attached image: two.png");
+    click_cell(&mut h, top + 3, 5);
+    let (second_seq, _, second_id, _) = take_artifact_preview(&mut h);
+    assert_eq!(
+        second_id, "art-two",
+        "each click opens the picture under it"
+    );
+    assert_ne!(first_seq, second_seq);
+    let bytes = reference_png();
+    let body = abstractcode::preview::load_bytes(&bytes, "image/png", &name, bytes.len() as u64);
+    abstractcode::runner::apply_fetched_preview(&h.store, first_seq, Some(4242), body);
+    h.turn();
+    h.store.preview.with_untracked(|p| {
+        let state = p.as_ref().expect("the second window is open");
+        assert_eq!(state.seq, second_seq);
+        assert_eq!(state.name, "two.png");
+        assert_eq!(state.size, None, "the stale byte count did not land");
+        assert!(
+            matches!(state.body, abstractcode::preview::PreviewBody::Loading),
+            "nor did the stale picture"
+        );
+    });
+}
+
+#[test]
+fn the_picture_window_outlives_the_end_of_the_run() {
+    // The pane that hears the click is rebuilt on every phase change. A
+    // window owned by that pane's scope closed by itself the moment the
+    // run finished; it belongs to the root.
+    let mut h = picture_harness(Size::new(100, 30));
+    h.store.phase.set(Phase::Running);
+    h.turn();
+    show_transcript_image(
+        &mut h,
+        "art-shot",
+        "attached image: shot.png",
+        Some(reference_bitmap()),
+    );
+    let screen = h.turn();
+    let (_, top) = locate_picture(&screen, "attached image: shot.png");
+    click_cell(&mut h, top + 3, 5);
+    assert!(h.ctx.modal.borrow().is_some(), "opened during the run");
+    let (seq, _, _, name) = take_artifact_preview(&mut h);
+    h.store.phase.set(Phase::Idle);
+    for _ in 0..3 {
+        h.turn();
+    }
+    deliver_reference_picture(&h, seq, &name);
+    let screen = h.turn();
+    assert!(
+        screen.contains("PNG 96×64"),
+        "the window is still up, and still fills, after the run ended:\n{screen}"
+    );
+}
+
 #[test]
 fn a_name_too_long_for_the_row_is_truncated_not_dropped() {
     // Dropping it left the row reading "📎  · +1 more": a staged file

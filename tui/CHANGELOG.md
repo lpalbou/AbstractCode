@@ -6,6 +6,26 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **A picture in the conversation opens when you click it.** Click the picture,
+  or its title, and it fills the terminal, drawn as large as it fits from a copy
+  fetched again from the gateway. This covers the image a sent attachment shows
+  and a picture a run produced. The title names its size and pixel dimensions.
+  A drag over the picture selects text. `Esc` or `Enter` closes it.
+
+### Changed
+
+- **A token variable left in the shell no longer overrides your sign-in.**
+  The token is now taken from `--token`, then `ABSTRACTCODE_GATEWAY_TOKEN` (a
+  token handed to this launch, as the gateway's "Open in Terminal" does), then
+  the sign-in saved by `abstractcode login`, then `ABSTRACTGATEWAY_AUTH_TOKEN`
+  or `ABSTRACTFLOW_GATEWAY_AUTH_TOKEN` (a token variable left in the shell).
+  The saved sign-in's token is sent only to the gateway it was saved for: a
+  gateway address given with `--gateway-url` or the environment no longer
+  receives it. When the gateway refuses a token that came from one of these
+  variables, the launch, `exec`, `doctor` and `login` all name the variable.
+
 ## [0.15.0] - 2026-11-10
 
 Built on AbstractTUI 0.8.0. `@` mentions and the answer's author need
