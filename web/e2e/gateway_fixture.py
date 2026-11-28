@@ -373,7 +373,6 @@ def _configure(root: Path, app_origins: tuple[str, ...] = ("http://127.0.0.1:187
     _write_bundle(bundles)
     os.environ.update({
         "ABSTRACTGATEWAY_DATA_DIR": str(data),
-        "ABSTRACTGATEWAY_FLOWS_DIR": str(bundles),
         "ABSTRACTGATEWAY_WORKFLOW_SOURCE": "bundle",
         "ABSTRACTGATEWAY_USERS_FILE": str(data / "auth" / "users.json"),
         "ABSTRACTGATEWAY_USER_AUTH": "1",
@@ -384,6 +383,11 @@ def _configure(root: Path, app_origins: tuple[str, ...] = ("http://127.0.0.1:187
         "ABSTRACTGATEWAY_ALLOWED_ORIGINS": ",".join(app_origins),
         "ABSTRACTGATEWAY_DEV_ALLOW_UNAUTHENTICATED_READS": "0",
     })
+    # The gateway's workflow folder is a parameter (`serve --flows-dir`), not an environment variable;
+    # this fixture runs the app in process, so it names the folder the in-process way.
+    from abstractgateway import workflow_folder
+
+    workflow_folder.chosen = bundles.resolve()
     if restart:
         # The same gateway again on the root an earlier run configured (backlog 1163: a gateway
         # restart under an open page): its catalog and user are already there.
