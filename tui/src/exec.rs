@@ -409,7 +409,7 @@ pub fn run(args: &Args) -> i32 {
     if let Some(w) = &conn.warning {
         eprintln!("abstractcode: {w}");
     }
-    let client = GatewayClient::new(&conn.base_url, conn.token.as_deref());
+    let client = GatewayClient::with_credential(&conn.base_url, conn.credential.clone());
 
     // Resolve the workflow: flag > saved pick > the GATEWAY's default (§D).
     // `--workflow default` and the saved `@default` sentinel both mean "the

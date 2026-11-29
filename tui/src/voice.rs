@@ -577,7 +577,7 @@ pub struct Transcription {
 pub struct VoiceGateway {
     client: GatewayClient,
     base: String,
-    token: Option<String>,
+    credential: Option<crate::gateway::Credential>,
     agent: ureq::Agent,
     stream: ureq::Agent,
 }
@@ -606,19 +606,19 @@ fn ureq_detail(e: ureq::Error) -> String {
 
 impl VoiceGateway {
     pub fn new(client: &GatewayClient) -> VoiceGateway {
-        let (base, token) = client.connection();
+        let (base, credential) = client.connection();
         VoiceGateway {
             client: client.clone(),
             base,
-            token,
-            agent: ureq::AgentBuilder::new()
+            credential,
+            agent: crate::gateway::agent_builder()
                 .timeout_connect(Duration::from_secs(5))
                 .timeout_read(TRANSCRIBE_TIMEOUT)
                 .timeout_write(Duration::from_secs(60))
                 .build(),
             // Idle watchdog between spoken segments (the gateway has its own
             // synthesis watchdog and ends the stream with an error event).
-            stream: ureq::AgentBuilder::new()
+            stream: crate::gateway::agent_builder()
                 .timeout_connect(Duration::from_secs(5))
                 .timeout_read(Duration::from_secs(120))
                 .build(),
@@ -630,10 +630,7 @@ impl VoiceGateway {
     }
 
     fn auth(&self, req: ureq::Request) -> ureq::Request {
-        match &self.token {
-            Some(t) => req.set("Authorization", &format!("Bearer {t}")),
-            None => req,
-        }
+        crate::gateway::authorize(req, &self.credential)
     }
 
     fn get(&self, path: &str) -> Result<Value, String> {
@@ -703,7 +700,10 @@ impl VoiceGateway {
             if cancelled() {
                 return Ok(Value::Null);
             }
-            let line = line.map_err(|e| format!("the speech stream broke ({e})"))?;
+            let line = line.map_err(|e| {
+                crate::gateway::connection_lost();
+                format!("the speech stream broke ({e})")
+            })?;
             let line = line.trim();
             if line.is_empty() {
                 continue;

@@ -6,6 +6,8 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.16.0] - 2026-11-29
+
 ### Added
 
 - **A picture in the conversation opens when you click it.** Click the picture,
@@ -13,6 +15,28 @@ All notable changes to this project are documented here. The format follows
   fetched again from the gateway. This covers the image a sent attachment shows
   and a picture a run produced. The title names its size and pixel dimensions.
   A drag over the picture selects text. `Esc` or `Enter` closes it.
+- **Works on the gateway's computer with nothing to set up.** When AbstractCode
+  runs on the same computer and the same account as the gateway, a plain
+  `abstractcode` is signed in by that gateway (as the account it names: the
+  built-in admin on a new install), also after the gateway restarts and when
+  AbstractCode was installed later from the console's Apps tab. Your own
+  sign-in still wins; `abstractcode doctor` says which one is used, and why
+  the gateway's was not when it was not.
+- **Sign in with your account and password.** `abstractcode login --account
+  <name>` asks for the password without showing it (or takes `--password` in
+  a script) and saves the gateway's session. A session that has ended says so
+  at launch, with the line that signs in again. `abstractcode logout` removes
+  the saved sign-in and ends its session on the gateway it was saved for,
+  whatever address you give; Disconnect in the app does the same. Before
+  AbstractCode sends this computer's gateway sign-in, the gateway proves it
+  holds it (at launch, and again whenever the connection was lost), so a
+  program listening on its port while it is down gets nothing; once the
+  gateway is back, AbstractCode carries on by itself.
+- **A redirect is never followed.** A gateway address that answers with a
+  redirect is refused in plain words ("…answered with a redirect to <host>;
+  AbstractCode does not follow it"), so a saved sign-in never reaches another
+  host. `abstractcode login` warns in one line when a password or token is
+  about to travel unencrypted (plain `http://`) to another computer.
 
 ### Changed
 
@@ -25,6 +49,9 @@ All notable changes to this project are documented here. The format follows
   gateway address given with `--gateway-url` or the environment no longer
   receives it. When the gateway refuses a token that came from one of these
   variables, the launch, `exec`, `doctor` and `login` all name the variable.
+- **The "not signed in" message no longer names a gateway command.** It offers
+  `abstractcode login --account <name>`, `abstractcode login --token <value>`
+  and `abstractcode doctor`. The token order is now `--token`, then `ABSTRACTCODE_GATEWAY_TOKEN` (a token handed to this launch), then your saved sign-in for that gateway, then this computer's gateway (its local credential, for the local gateway pointer's address only), then `ABSTRACTGATEWAY_AUTH_TOKEN` / `ABSTRACTFLOW_GATEWAY_AUTH_TOKEN` (a token variable left in the shell), then none.
 
 ## [0.15.0] - 2026-11-10
 

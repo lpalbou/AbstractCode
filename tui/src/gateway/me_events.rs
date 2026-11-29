@@ -66,7 +66,11 @@ impl GatewayClient {
                 return Ok(());
             }
             let n = match reader.read(&mut buf) {
-                Ok(0) => return Ok(()),
+                Ok(0) => {
+                    // The stream ended: a lost connection (LocalGate).
+                    super::connection_lost();
+                    return Ok(());
+                }
                 Ok(n) => n,
                 Err(e) => {
                     if matches!(

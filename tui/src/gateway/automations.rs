@@ -104,24 +104,24 @@ pub fn email_status_request() -> Request {
 #[derive(Clone)]
 pub struct AutomationClient {
     base_url: String,
-    token: Option<String>,
+    credential: Option<super::Credential>,
     agent: ureq::Agent,
 }
 
 impl AutomationClient {
     pub fn from_gateway(client: &GatewayClient) -> AutomationClient {
-        let (base_url, token) = client.connection();
+        let (base_url, credential) = client.connection();
         // `#[WARNING:TIMEOUT]` automations control plane (ADR-0027 §4):
         // short JSON reads/writes only — never a model call (occurrences run
         // on the gateway; this lane only reads their records).
-        let agent = ureq::AgentBuilder::new()
+        let agent = super::agent_builder()
             .timeout_connect(Duration::from_secs(5))
             .timeout_read(Duration::from_secs(60))
             .timeout_write(Duration::from_secs(30))
             .build();
         AutomationClient {
             base_url: base_url.trim_end_matches('/').to_string(),
-            token,
+            credential,
             agent,
         }
     }
@@ -129,13 +129,12 @@ impl AutomationClient {
     /// Send one request; a 2xx answer must be a JSON object.
     pub fn send(&self, r: &Request) -> Result<Value, ApiError> {
         let url = format!("{}{}", self.base_url, r.path);
-        let mut req = self
-            .agent
-            .request(r.method, &url)
-            .set("Accept", "application/json");
-        if let Some(t) = &self.token {
-            req = req.set("Authorization", &format!("Bearer {t}"));
-        }
+        let req = super::authorize(
+            self.agent
+                .request(r.method, &url)
+                .set("Accept", "application/json"),
+            &self.credential,
+        );
         let result = match &r.body {
             Some(body) => req
                 .set("Content-Type", "application/json")

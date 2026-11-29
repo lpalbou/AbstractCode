@@ -1652,14 +1652,12 @@ impl Runner {
         let client = self.client.clone();
         let wake = self.wake.clone();
         spawn_host_thread("account-identity", wake.clone(), store, move || {
-            let account = match client.account_identity() {
-                Ok(v) => crate::store::AccountIdentity::from_response(&v),
-                Err(e) => crate::store::AccountIdentity {
-                    error: e.to_string(),
-                    ..Default::default()
-                },
-            };
-            wake.post(move || store.account.set(account));
+            let answer = client.account_identity().map_err(|e| e.to_string());
+            wake.post(move || {
+                store
+                    .account
+                    .update(|account| account.apply_answer(answer.as_ref().map_err(Clone::clone)))
+            });
         });
     }
 

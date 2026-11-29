@@ -21,6 +21,10 @@
 //! - anything else is ignored with ONE visible warning; a missing file is
 //!   silent.
 //!
+//! The pointer's `data_dir` (an absolute path) is read from the same opened
+//! file ([`read_pointer_with_data_dir`]): it is where this computer's
+//! gateway keeps its local terminal credential (`local_gateway`).
+//!
 //! Precedence (`config::resolve_gateway_url`): the launch flag, then the
 //! legacy environment, then the saved login (except a saved
 //! `http://127.0.0.1:8080`, the old built-in default, which the pointer
@@ -55,13 +59,13 @@ pub enum Pointer {
 }
 
 #[cfg(unix)]
-fn current_uid() -> u32 {
+pub(crate) fn current_uid() -> u32 {
     // SAFETY: getuid(2) takes no arguments, cannot fail, and has no side effects.
     unsafe { libc::getuid() }
 }
 
 /// Why the pointer could not be opened.
-enum OpenError {
+pub(crate) enum OpenError {
     Missing,
     Symlink,
     Other(std::io::Error),
@@ -69,7 +73,7 @@ enum OpenError {
 
 /// Open without following a final symlink and without blocking (a FIFO).
 #[cfg(unix)]
-fn open_pointer(path: &Path) -> Result<File, OpenError> {
+pub(crate) fn open_pointer(path: &Path) -> Result<File, OpenError> {
     use std::os::unix::fs::OpenOptionsExt;
     std::fs::OpenOptions::new()
         .read(true)
@@ -85,7 +89,7 @@ fn open_pointer(path: &Path) -> Result<File, OpenError> {
 
 /// Windows has no O_NOFOLLOW through std: refuse a symlink before opening.
 #[cfg(not(unix))]
-fn open_pointer(path: &Path) -> Result<File, OpenError> {
+pub(crate) fn open_pointer(path: &Path) -> Result<File, OpenError> {
     match std::fs::symlink_metadata(path) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Err(OpenError::Missing),
         Err(e) => return Err(OpenError::Other(e)),
@@ -109,12 +113,32 @@ pub fn read_pointer(path: &Path) -> Pointer {
 
 /// `read_pointer` for a given current uid (tests use a foreign one).
 pub fn read_pointer_as(path: &Path, uid: u32) -> Pointer {
-    let refused = |reason: String| Pointer::Refused {
-        warning: format!("Ignoring the gateway pointer {}: {reason}.", path.display()),
+    read_pointer_full_as(path, uid).0
+}
+
+/// [`read_pointer`] plus the `data_dir` the pointer names (an absolute
+/// path, read from the same opened file as the URL), when it is believed:
+/// where this computer's gateway keeps its local terminal credential.
+pub fn read_pointer_with_data_dir(path: &Path) -> (Pointer, Option<PathBuf>) {
+    #[cfg(unix)]
+    let uid = current_uid();
+    #[cfg(not(unix))]
+    let uid = 0;
+    read_pointer_full_as(path, uid)
+}
+
+fn read_pointer_full_as(path: &Path, uid: u32) -> (Pointer, Option<PathBuf>) {
+    let refused = |reason: String| {
+        (
+            Pointer::Refused {
+                warning: format!("Ignoring the gateway pointer {}: {reason}.", path.display()),
+            },
+            None,
+        )
     };
     let mut file = match open_pointer(path) {
         Ok(f) => f,
-        Err(OpenError::Missing) => return Pointer::Missing,
+        Err(OpenError::Missing) => return (Pointer::Missing, None),
         Err(OpenError::Symlink) => return refused("it is a symbolic link".into()),
         Err(OpenError::Other(e)) => return refused(format!("cannot read it ({e})")),
     };
@@ -172,8 +196,13 @@ pub fn read_pointer_as(path: &Path, uid: u32) -> Pointer {
         ));
     }
     let url = obj.get("url").and_then(Value::as_str).unwrap_or("");
+    let data_dir = obj
+        .get("data_dir")
+        .and_then(Value::as_str)
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute());
     match loopback_origin(url) {
-        Ok(origin) => Pointer::Found { url: origin },
+        Ok(origin) => (Pointer::Found { url: origin }, data_dir),
         Err(why) => refused(format!("url {url:?} {why}")),
     }
 }

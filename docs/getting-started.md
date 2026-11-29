@@ -64,28 +64,27 @@ from "the workflow you asked for is not installed".
 
 ## Credentials
 
-A gateway asks every client to sign in. When it refuses this one, the
-terminal client says so before it opens (`not signed in to <gateway>`) and
-prints the way to sign in; it exits without starting.
+On the gateway's own computer, under the gateway's account, there is nothing
+to set up: a plain `abstractcode` is signed in by that gateway, as the account
+it names (the built-in admin on a new install), including after the gateway
+restarts. `abstractcode doctor` says which sign-in is used.
 
-On the gateway's own computer (including over SSH to it), open it signed in
-without handling a token:
+To use another account, sign in once with its password (asked without
+showing it; the gateway's session is saved):
 
 ```bash
-abstractgateway apps tui-command code
+abstractcode login --account <name>
 ```
 
-It prints a one-use line (valid 2 minutes); run it and AbstractCode opens
-signed in. That sign-in lives in the gateway's memory and ends when the
-gateway restarts; the app then shows "not signed in".
-
-To sign in once for good, save a token with `login` (on the gateway's
-computer, `abstractgateway-config bootstrap-admin --print-token` prints the
-admin token):
+or with a token:
 
 ```bash
 abstractcode login --token <value>
 ```
+
+When a gateway refuses this client, it says so before it opens
+(`not signed in to <gateway>`) with these lines, and exits without starting.
+`abstractcode logout` removes the saved sign-in.
 
 A remote gateway usually requires a token too. Persist one so you do not repeat it:
 

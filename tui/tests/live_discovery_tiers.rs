@@ -27,7 +27,7 @@ use abstractcode::gateway::GatewayClient;
 /// would see.
 fn live_client() -> GatewayClient {
     let conn = abstractcode::config::resolve_connection(None, None);
-    GatewayClient::new(&conn.base_url, conn.token.as_deref())
+    GatewayClient::with_credential(&conn.base_url, conn.credential)
 }
 
 #[test]

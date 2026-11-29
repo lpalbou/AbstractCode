@@ -26,6 +26,7 @@ the one you expect. `abstractcode login` saves a URL only when you give one
 token alone, so the client keeps following the gateway to a new port.
 The token resolves as `--token`, then `ABSTRACTCODE_GATEWAY_TOKEN` (a token
 handed to this launch, as "Open in Terminal" does), then the login store, then
+this computer's gateway (for the pointer's address only), then
 `ABSTRACTGATEWAY_AUTH_TOKEN` / `ABSTRACTFLOW_GATEWAY_AUTH_TOKEN`, so a token
 variable left in the shell never overrides a saved login. The saved token goes
 only to the gateway it was saved for: a URL from `--gateway-url` or the
@@ -41,14 +42,15 @@ computer. See [Opening the app from another computer over http](web.md#opening-t
 
 **`not signed in to <gateway>` at launch, or "not signed in" in the app.**
 The gateway is running and reachable but refuses this client's credential:
-none is saved, it was rotated, or it was a one-use sign-in from the gateway
-that ended when the gateway restarted. When the message names an environment
-variable, the token in that variable was refused. On the gateway's computer, run
-`abstractgateway apps tui-command code` and then the line it prints (opens
-the app signed in, no token handled), or save a token once with
-`abstractcode login --token <value>`
-(`abstractgateway-config bootstrap-admin --print-token` prints the admin
-token there). Retrying does not help, so the app does not retry.
+none is saved, the saved token was rotated, or the saved session has ended
+(the message then says "your sign-in … has ended"). When the message names an
+environment variable, the token in that variable was refused. On the
+gateway's own computer the message also says why the gateway's own sign-in
+was not used (no local gateway pointer, a credential file other users can
+open, one written for another address, …). Sign in with
+`abstractcode login --account <name>` or `abstractcode login --token <value>`,
+and `abstractcode doctor` shows what is used. Retrying does not help, so the
+app does not retry.
 
 **401 or 403 from a remote gateway.**
 The token is missing, expired, or belongs to a different gateway. Re-verify and

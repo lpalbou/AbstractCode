@@ -7,7 +7,11 @@ cockpit — it starts runs, streams their ledgers live, renders reasoning cycles
 tool calls, and answers as they happen, resolves tool-approval and ask-user waits,
 steers the agent mid-run, and keeps a durable session with server-side history.
 
-Status: **0.15.0**, pre-alpha. What's new in 0.15.0: `@` mentions an entity from
+Status: **0.16.0**, pre-alpha. What's new in 0.16.0: on the computer that runs the
+gateway, `abstractcode` works with nothing to set up; `abstractcode login --account <name>`
+signs in with a password and `abstractcode logout` ends it; a saved sign-in is used only
+for its own gateway and wins over a token left in the shell; a picture in the
+conversation opens full-terminal on a click. What's new in 0.15.0: `@` mentions an entity from
 the conversation and every answer names its author (`✦ basic-agent · agent`,
 `● Castor · entity`); the agent leaves what you ask an entity to that entity, and
 a message to entities only does not reach it (`@` lists the agent first); one
@@ -217,16 +221,25 @@ You need a running AbstractGateway (the control plane that hosts the agent):
 
 ```sh
 abstractgateway serve                                  # or use an existing one
-abstractcode login --gateway-url http://127.0.0.1:8080 --token <token>
-abstractcode doctor                                # reachability · auth · catalog
 abstractcode                                       # launch the TUI
+```
+
+On the gateway's own computer, under the gateway's account, that is all: the
+gateway signs AbstractCode in. To use another account, or a gateway on another
+computer, sign in once:
+
+```sh
+abstractcode login --account <name>                # asks the password; saves a session
+abstractcode login --gateway-url https://gw.example.com --token <token>
+abstractcode doctor                                # reachability · auth · catalog
+abstractcode logout                                # remove the saved sign-in
 ```
 
 Archiving conversations, **Archived · N** and the gateway-default voice
 wording need AbstractGateway 0.13.0 or later.
 
-`login` verifies against the gateway before saving (flags/env only — it never
-prompts). The store is `~/.abstractcode/gateway.json`.
+`login` verifies against the gateway before saving; only the password of
+`--account` is asked. The store is `~/.abstractcode/gateway.json` (0600).
 
 Inside the app:
 
@@ -284,10 +297,12 @@ and does not print it a second time at the end.
 ```
 --gateway-url <URL> --token <TOK> connection (URL: flag > env > login store; token: flag >
                                   ABSTRACTCODE_GATEWAY_TOKEN (handed to this launch) >
-                                  login store (only for the URL it was saved for) >
+                                  your saved sign-in (only for the URL it was saved for) >
+                                  this computer's gateway (the pointer's URL only) >
                                   ABSTRACTGATEWAY_AUTH_TOKEN /
                                   ABSTRACTFLOW_GATEWAY_AUTH_TOKEN (left in the shell);
                                   --gateway is an alias)
+--account <NAME> [--password <P>] login: an account and its password (asked without echo)
 --session <ID>                    durable session id (default: fresh session)
 --resume                          reopen the gateway's newest session (`--continue` alias)
 --workflow <bundle[:flow]|default>  agent workflow (default: your /workflow

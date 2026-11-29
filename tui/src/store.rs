@@ -91,28 +91,108 @@ impl Workflow {
     }
 }
 
-#[derive(Clone, Debug, Default)]
+/// Where the gateway's answer to "who is this?" (`GET /me`) stands.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum IdentityAnswer {
+    /// Not asked yet, or asked and not answered yet.
+    #[default]
+    Pending,
+    /// The gateway answered (its `user_id` may still be empty).
+    Answered,
+    /// The request failed (`error` says why).
+    Failed,
+}
+
+/// Who this terminal is signed in as: the ONE source the top bar's account
+/// control and its menu both read ([`AccountIdentity::name`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct AccountIdentity {
+    /// The user id `/me` reported (empty until it answers).
     pub user_id: String,
     pub tenant_id: String,
     pub error: String,
+    /// The account the sign-in in use names (a saved session's account,
+    /// or this computer's gateway's `acts_as`), known at launch; empty
+    /// for a token sign-in. Shown until `/me` answers.
+    pub signed_in_as: String,
+    pub answer: IdentityAnswer,
 }
 impl AccountIdentity {
-    pub fn from_response(v: &Value) -> Self {
-        let p = v.get("principal").unwrap_or(v);
+    /// The identity at launch, before `/me` answers.
+    pub fn from_sign_in(source: &crate::config::TokenSource) -> Self {
+        let signed_in_as = match source {
+            crate::config::TokenSource::Session { account, .. }
+            | crate::config::TokenSource::Local { account, .. } => account.clone(),
+            _ => String::new(),
+        };
         Self {
-            user_id: p
-                .get("user_id")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .into(),
-            tenant_id: p
-                .get("tenant_id")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .into(),
-            error: String::new(),
+            signed_in_as,
+            ..Self::default()
         }
+    }
+
+    pub fn from_response(v: &Value) -> Self {
+        let mut identity = Self::default();
+        identity.apply_answer(Ok(v));
+        identity
+    }
+
+    /// Take the gateway's `/me` answer, keeping the sign-in's account. A
+    /// failed check never erases an account the gateway already
+    /// confirmed: it keeps the name and only records the failure.
+    pub fn apply_answer(&mut self, answer: Result<&Value, String>) {
+        if let Err(error) = &answer {
+            if self.copyable_user_id().is_some() {
+                self.error = error.clone();
+                return;
+            }
+        }
+        let signed_in_as = std::mem::take(&mut self.signed_in_as);
+        *self = match answer {
+            Ok(v) => {
+                let p = v.get("principal").unwrap_or(v);
+                let field = |k: &str| p.get(k).and_then(Value::as_str).unwrap_or("").to_string();
+                Self {
+                    user_id: field("user_id"),
+                    tenant_id: field("tenant_id"),
+                    answer: IdentityAnswer::Answered,
+                    ..Self::default()
+                }
+            }
+            Err(error) => Self {
+                error,
+                answer: IdentityAnswer::Failed,
+                ..Self::default()
+            },
+        };
+        self.signed_in_as = signed_in_as;
+    }
+
+    /// The name the bar and the menu show: `/me`'s answer once it came,
+    /// the sign-in's account until then, `None` when neither names one
+    /// (`Failed` = never confirmed in this session).
+    pub fn name(&self) -> Option<&str> {
+        let name = match self.answer {
+            IdentityAnswer::Pending => &self.signed_in_as,
+            IdentityAnswer::Answered => &self.user_id,
+            IdentityAnswer::Failed => return None,
+        };
+        (!name.is_empty()).then_some(name.as_str())
+    }
+
+    /// The account menu's first line.
+    pub fn menu_line(&self) -> String {
+        match (self.name(), self.answer) {
+            (Some(name), _) => format!("Signed in as {name}"),
+            (None, IdentityAnswer::Pending) => "Checking who you are signed in as…".into(),
+            (None, _) => "Identity unavailable".into(),
+        }
+    }
+
+    /// The user id "Copy user id" copies: only what `/me` reported.
+    pub fn copyable_user_id(&self) -> Option<&str> {
+        (self.answer == IdentityAnswer::Answered && !self.user_id.is_empty())
+            .then_some(self.user_id.as_str())
     }
 }
 
@@ -1580,6 +1660,57 @@ impl Store {
 
 #[cfg(test)]
 mod tests {
+
+    /// One identity, three answers: unavailable is said only after `/me`
+    /// failed or named no one; until it answers, the sign-in's account.
+    #[test]
+    fn account_identity_says_unavailable_only_after_me_fails() {
+        use super::AccountIdentity;
+        use crate::config::TokenSource;
+        let local = TokenSource::Local {
+            path: "/x/auth/local-terminal.json".into(),
+            account: "admin".into(),
+        };
+        let mut known = AccountIdentity::from_sign_in(&local);
+        assert_eq!(known.name(), Some("admin"));
+        assert_eq!(known.menu_line(), "Signed in as admin");
+        assert_eq!(known.copyable_user_id(), None);
+
+        let token = AccountIdentity::from_sign_in(&TokenSource::Login("/x/login.json".into()));
+        assert_eq!(token.name(), None);
+        assert_eq!(token.menu_line(), "Checking who you are signed in as…");
+
+        known.apply_answer(Ok(&serde_json::json!({"principal": {"user_id": "admin"}})));
+        assert_eq!(known.menu_line(), "Signed in as admin");
+        assert_eq!(known.copyable_user_id(), Some("admin"));
+        // A later failed check never erases what the gateway confirmed:
+        // the name stays, and the failure is said on its own row.
+        known.apply_answer(Err("connection refused".into()));
+        assert_eq!(known.name(), Some("admin"));
+        assert_eq!(known.menu_line(), "Signed in as admin");
+        assert_eq!(known.copyable_user_id(), Some("admin"));
+        assert_eq!(known.error, "connection refused");
+        // The next answer names someone else (signed in as another
+        // account elsewhere): the new name, and the failure is gone.
+        known.apply_answer(Ok(
+            &serde_json::json!({"principal": {"user_id": "laurent"}}),
+        ));
+        assert_eq!(known.name(), Some("laurent"));
+        assert_eq!(known.menu_line(), "Signed in as laurent");
+        assert_eq!(known.copyable_user_id(), Some("laurent"));
+        assert!(known.error.is_empty());
+        assert_eq!(known.signed_in_as, "admin");
+        // Never confirmed in this session, and the check failed.
+        let mut never = AccountIdentity::from_sign_in(&local);
+        never.apply_answer(Err("connection refused".into()));
+        assert_eq!(never.name(), None);
+        assert_eq!(never.menu_line(), "Identity unavailable");
+        assert_eq!(never.copyable_user_id(), None);
+        // An answer that names no one.
+        let mut nobody = AccountIdentity::from_sign_in(&local);
+        nobody.apply_answer(Ok(&serde_json::json!({"principal": {}})));
+        assert_eq!(nobody.menu_line(), "Identity unavailable");
+    }
 
     /// The queue's contract in one place: only a turn that FINISHED lets the
     /// next prompt start. A stop is not a failure, and it is not a success

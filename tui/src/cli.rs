@@ -39,6 +39,13 @@ pub struct Args {
     pub prompt: Option<String>,
     pub gateway: Option<String>,
     pub token: Option<String>,
+    /// `login --account <name>`: sign in with the account a person types in
+    /// the gateway console's sign-in form (its id or display name) and its
+    /// password.
+    pub account: Option<String>,
+    /// `login --password <value>` (scripts); otherwise the password is asked
+    /// on the terminal without echo. Never printed.
+    pub password: Option<String>,
     pub session: Option<String>,
     /// `--resume` — reopen the gateway's NEWEST session instead of
     /// starting fresh (operator ruling 2026-07-26: launch starts a NEW
@@ -148,7 +155,9 @@ pub fn usage() -> String {
 USAGE:
   abstractcode [OPTIONS]                    launch the TUI
   abstractcode exec "<prompt>" [OPTIONS]    headless one-shot run (prints events)
-  abstractcode login [OPTIONS]              verify + persist gateway credentials
+  abstractcode login --account <name>       sign in with an account and its password
+  abstractcode login --token <TOKEN>        sign in with a gateway token
+  abstractcode logout                       remove the saved sign-in (ends a session)
   abstractcode doctor [OPTIONS]             diagnose the gateway connection
   abstractcode --caps                       print the terminal capability report
 
@@ -158,11 +167,18 @@ OPTIONS:
                           ~/.abstractframework/gateway.json, else
                           http://127.0.0.1:8080)
   --token <TOKEN>         bearer token (default: ABSTRACTCODE_GATEWAY_TOKEN, a
-                          token handed to this launch; else the login store,
+                          token handed to this launch; else the saved sign-in,
                           when the gateway URL is the one it was saved for;
-                          else ABSTRACTGATEWAY_AUTH_TOKEN /
-                          ABSTRACTFLOW_GATEWAY_AUTH_TOKEN, a token variable left
-                          in the shell)
+                          else this computer's gateway, for the local gateway
+                          pointer's URL; else ABSTRACTGATEWAY_AUTH_TOKEN /
+                          ABSTRACTFLOW_GATEWAY_AUTH_TOKEN, a token variable
+                          left in the shell)
+  --account <NAME>        login: the account, as typed in the gateway
+                          console's sign-in form (its id or display name);
+                          its password is then asked without echo
+  --password <VALUE>      login --account: the password, for scripts (on a
+                          command line other users of this computer can see
+                          it; prefer the prompt)
   --session <ID>          durable session id (default: a fresh session)
   --resume                reopen the gateway's newest session (also: --continue)
   --reasoning <LEVEL>     reasoning effort: none|minimal|low|medium|high|xhigh|auto
@@ -261,22 +277,33 @@ ENVIRONMENT:
       the login store)
   ABSTRACTCODE_GATEWAY_TOKEN / ABSTRACTGATEWAY_AUTH_TOKEN / ABSTRACTFLOW_GATEWAY_AUTH_TOKEN
       legacy aliases of --token. ABSTRACTCODE_GATEWAY_TOKEN is a token handed to this
-      launch: it wins over the login store. The other two are a token variable
-      left in the shell (legacy): the login store wins over them.
-      Order: --token > ABSTRACTCODE_GATEWAY_TOKEN > login store >
-      ABSTRACTGATEWAY_AUTH_TOKEN / ABSTRACTFLOW_GATEWAY_AUTH_TOKEN > none.
-      The login store's token goes only to the URL it was saved for; saved
-      without a URL, only to the pointer's or the default URL. `login` reads
-      all three variables before the login store.
+      launch: it wins over the saved sign-in. The other two are a token
+      variable left in the shell (legacy): the saved sign-in and this
+      computer's gateway win over them.
+      Order: --token > ABSTRACTCODE_GATEWAY_TOKEN > saved sign-in >
+      this computer's gateway > ABSTRACTGATEWAY_AUTH_TOKEN /
+      ABSTRACTFLOW_GATEWAY_AUTH_TOKEN > none.
+      The saved sign-in goes only to the URL it was saved for; saved without
+      a URL, only to the pointer's or the default URL. This computer's
+      gateway (<its data folder>/auth/local-terminal.json, named by the local
+      gateway pointer) is used only for the pointer's URL. `login --token`
+      reads all three variables before the saved sign-in.
   ABSTRACTCODE_GATEWAY_CONNECTION_FILE   login store path (default ~/.abstractcode/gateway.json)
   ABSTRACTCODE_PREFS_FILE            preferences path (default ~/.abstractcode/prefs.json)
   ABSTRACTTUI_THEME                      start theme
 
-`login` takes credentials from flags/env (it never prompts; a token in any of
-the three variables replaces the saved one) and persists them to the login
-store: ~/.abstractcode/gateway.json. It saves a gateway URL only
-when you give one (flag or env): a URL found through the gateway pointer is
-not saved, so the client keeps following the pointer.
+On the gateway's own computer, under the gateway's account, a plain
+`abstractcode` works with no sign-in: this computer's gateway signs it in.
+`login` chooses another sign-in, or a remote gateway: `--account` (a
+password, asked without echo; the session the gateway grants is saved) or
+`--token` (the flag or one of the three variables; it never prompts). Both
+are checked, then saved to the login store: ~/.abstractcode/gateway.json
+(0600). It saves a gateway URL only when you give one (flag or env): a URL
+found through the gateway pointer is not saved, so the client keeps
+following the pointer. `logout` removes the saved sign-in (and ends a
+session on the gateway it was saved for); this computer's gateway then
+applies again. A plain http:// address to another computer gets a one-line
+warning before a password or token is sent; redirects are never followed.
 "#
     )
 }
@@ -313,6 +340,8 @@ pub fn parse(argv: &[String]) -> Result<Args, String> {
             "--caps" => args.show_caps = true,
             "--gateway" | "--gateway-url" => args.gateway = Some(take(a)?),
             "--token" => args.token = Some(take(a)?),
+            "--account" => args.account = Some(take(a)?),
+            "--password" => args.password = Some(take(a)?),
             "--session" => args.session = Some(take(a)?),
             "--resume" | "--continue" => args.resume = true,
             "--ungated" | "--no-gate" | "--auto" => args.ungated = true,
@@ -452,13 +481,13 @@ pub fn parse(argv: &[String]) -> Result<Args, String> {
     let mut positionals = positionals.into_iter();
     if let Some(first) = positionals.next() {
         match first.as_str() {
-            "exec" | "login" | "doctor" => {
+            "exec" | "login" | "logout" | "doctor" => {
                 args.subcommand = Some(first);
                 args.prompt = positionals.next();
             }
             other => {
                 return Err(format!(
-                    "unknown subcommand {other} (expected exec, login, or doctor)"
+                    "unknown subcommand {other} (expected exec, login, logout, or doctor)"
                 ));
             }
         }
@@ -503,10 +532,52 @@ pub fn login(args: &Args) -> i32 {
     if let Some(w) = &url.warning {
         eprintln!("note: {w}");
     }
+    if let Some(account) = args.account.as_deref().map(str::trim) {
+        if account.is_empty() {
+            eprintln!("✗ --account needs the account's name");
+            return 2;
+        }
+        if args.token.is_some() {
+            eprintln!("✗ login takes --account (with its password) or --token, not both");
+            return 2;
+        }
+        return login_with_password(args, &url, account);
+    }
     // `login` saves what it is handed (flag, then env), so a token from the
     // environment replaces a stale saved one; the saved token is verified
     // again only for the URL it was saved for (config::resolve_login_token).
     let (token, token_source) = config::resolve_login_token(args.token.as_deref(), &url);
+    if token.is_none() {
+        // Nothing handed, and a session saved for this gateway: check it again.
+        if let Some((session, config::TokenSource::Session { account, .. })) =
+            config::saved_sign_in(&url)
+        {
+            let client = crate::gateway::GatewayClient::with_credential(&url.value, Some(session));
+            return match client.ping() {
+                Ok(_) => {
+                    println!(
+                        "✓ signed in to {} as {account} (the saved session; ping ok)",
+                        url.value
+                    );
+                    0
+                }
+                Err(e) if crate::signin::refuses_credential(&e) => {
+                    eprintln!(
+                        "✗ the sign-in saved for {account} has ended: {}",
+                        crate::signin::account_login_command(url.url_to_save(), Some(&account))
+                    );
+                    1
+                }
+                Err(e) => {
+                    eprintln!("✗ gateway at {}: {e}", url.value);
+                    2
+                }
+            };
+        }
+    }
+    if token.is_some() {
+        warn_if_unencrypted(&url.value);
+    }
     let client = crate::gateway::GatewayClient::new(&url.value, token.as_deref());
     match client.ping() {
         Ok(_) => match config::write_login(url.url_to_save(), token.as_deref()) {
@@ -522,20 +593,7 @@ pub fn login(args: &Args) -> i32 {
                     );
                 }
                 println!("✓ saved to {} (0600)", path.display());
-                if url.url_to_save().is_none() {
-                    println!(
-                        "  the URL is not saved: it came from the {}, which keeps being followed \
-                         (pass --gateway-url to pin one)",
-                        if url.origin == config::UrlOrigin::Pointer {
-                            "local gateway pointer"
-                        } else {
-                            "built-in default"
-                        }
-                    );
-                }
-                if url.source.starts_with("env") {
-                    println!("  note: a gateway URL in the environment overrides the saved login when set (doctor shows which source wins).");
-                }
+                print_url_note(&url);
                 0
             }
             Err(e) => {
@@ -562,9 +620,164 @@ pub fn login(args: &Args) -> i32 {
     }
 }
 
+/// One line when a sign-in is about to travel unencrypted to another
+/// computer: plain `http://` to a host that is not this computer's loopback.
+fn warn_if_unencrypted(url: &str) {
+    if let Some(host) = unencrypted_host(url) {
+        eprintln!(
+            "note: this sign-in travels unencrypted on the network to {host}; an https:// address protects it."
+        );
+    }
+}
+
+/// The host a sign-in to `url` would reach unencrypted, if any.
+pub(crate) fn unencrypted_host(url: &str) -> Option<String> {
+    let rest = url.trim().strip_prefix("http://")?;
+    if crate::workspace_files::is_loopback_url(url) {
+        return None;
+    }
+    Some(
+        rest.split(['/', '?', '#'])
+            .next()
+            .unwrap_or(rest)
+            .to_string(),
+    )
+}
+
+/// What `login` says about the URL it saved, or did not.
+fn print_url_note(url: &config::Resolved) {
+    if url.url_to_save().is_none() {
+        println!(
+            "  the URL is not saved: it came from the {}, which keeps being followed \
+             (pass --gateway-url to pin one)",
+            if url.origin == config::UrlOrigin::Pointer {
+                "local gateway pointer"
+            } else {
+                "built-in default"
+            }
+        );
+    }
+    if url.source.starts_with("env") {
+        println!("  note: a gateway URL in the environment overrides the saved login when set (doctor shows which source wins).");
+    }
+}
+
+/// `login --account <name>`: the password (the flag, else asked without
+/// echo), a "remember me" sign-in at `POST /session/login`, a check that
+/// the session it handed over is accepted, then the session saved (0600).
+/// The gateway answers a password sign-in in one step: there is no second
+/// factor to ask for.
+fn login_with_password(args: &Args, url: &config::Resolved, account: &str) -> i32 {
+    warn_if_unencrypted(&url.value);
+    let password = match args.password.clone() {
+        Some(p) => p,
+        None => {
+            match crate::password_prompt::ask(&format!("Password for {account} at {}: ", url.value))
+            {
+                Ok(p) => p,
+                Err(e) => {
+                    eprintln!("✗ {e}");
+                    return 2;
+                }
+            }
+        }
+    };
+    if password.is_empty() {
+        eprintln!("✗ no password given; nothing saved");
+        return 2;
+    }
+    let anon = crate::gateway::GatewayClient::new(&url.value, None);
+    let grant = match anon.session_login(account, &password) {
+        Ok(g) => g,
+        Err(e) => {
+            match e.status {
+                Some(_) => eprintln!("✗ {} did not sign {account} in: {}", url.value, e.message),
+                None => eprintln!("✗ gateway at {}: {e}", url.value),
+            }
+            if e.status == Some(409) {
+                eprintln!(
+                    "  Sign in with a token instead: {}",
+                    crate::signin::login_command(url.url_to_save())
+                );
+            }
+            eprintln!("  Nothing saved.");
+            return if e.status.is_none() { 2 } else { 1 };
+        }
+    };
+    let session = crate::gateway::Credential::Session {
+        session: grant.session.clone(),
+        csrf: grant.csrf.clone(),
+    };
+    if let Err(e) = crate::gateway::GatewayClient::with_credential(&url.value, Some(session)).ping()
+    {
+        eprintln!(
+            "✗ {} signed {} in but refused the session it handed over: {e}. Nothing saved.",
+            url.value, grant.user_id
+        );
+        return 1;
+    }
+    match config::write_session_login(url.url_to_save(), &grant) {
+        Ok(path) => {
+            let until = grant
+                .expires_at
+                .as_deref()
+                .map(|t| format!(", until {t}"))
+                .unwrap_or_default();
+            println!("✓ signed in to {} as {}{until}", url.value, grant.user_id);
+            println!("✓ saved to {} (0600)", path.display());
+            print_url_note(url);
+            0
+        }
+        Err(e) => {
+            eprintln!("✗ signed in but could not save the sign-in: {e}");
+            1
+        }
+    }
+}
+
+/// `abstractcode logout`: end a saved session on the gateway it is for,
+/// remove the saved sign-in, and say what signs this client in now.
+pub fn logout(args: &Args) -> i32 {
+    // A session is ended on the gateway it was saved for, whatever URL this
+    // command was given.
+    if let Some((credential, account, at)) = config::saved_session_and_its_gateway() {
+        let client = crate::gateway::GatewayClient::with_credential(&at, Some(credential));
+        match client.session_logout() {
+            Ok(true) => println!("✓ the session of {account} is ended on {at}"),
+            Ok(false) => println!("✓ {at} had already ended the session of {account}"),
+            Err(e) => println!(
+                "  the session of {account} could not be ended on {at} ({e}); it ends on its own when its time is up"
+            ),
+        }
+    }
+    let path = match config::write_login(None, None) {
+        Ok(p) => p,
+        Err(e) => {
+            eprintln!("✗ could not remove the saved sign-in: {e}");
+            return 1;
+        }
+    };
+    println!("✓ the saved sign-in is removed ({})", path.display());
+    let now = config::resolve_gateway_url(args.gateway.as_deref());
+    match config::local_credential(&now) {
+        Ok(local) => {
+            println!(
+            "  On this computer, abstractcode now signs in through this computer's gateway, as {}.",
+            if local.user_id.is_empty() { "its account" } else { &local.user_id }
+        )
+        }
+        Err(why) => println!(
+            "  abstractcode is not signed in to {} until you run `abstractcode login` ({why}).",
+            now.value
+        ),
+    }
+    0
+}
+
 pub fn doctor(args: &Args) -> i32 {
     let url = config::resolve_gateway_url(args.gateway.as_deref());
-    let (token, token_source) = config::resolve_gateway_token(args.token.as_deref(), &url);
+    let (credential, token_source, local_note) =
+        config::resolve_gateway_token_noted(args.token.as_deref(), &url);
     println!("abstractcode ⇄ gateway doctor");
     println!("  URL:   {}   (source: {})", url.value, url.source);
     if let Some(w) = &url.warning {
@@ -572,9 +785,16 @@ pub fn doctor(args: &Args) -> i32 {
     }
     println!(
         "  Token: {}   (source: {})",
-        if token.is_some() { "present" } else { "none" },
+        if credential.is_some() {
+            "present"
+        } else {
+            "none"
+        },
         token_source.label()
     );
+    if let Some(why) = &local_note {
+        println!("  This computer's gateway: not used ({why})");
+    }
 
     // 1) Reachability (no auth): any HTTP response = server up.
     let anon = crate::gateway::GatewayClient::new(&url.value, None);
@@ -600,7 +820,7 @@ pub fn doctor(args: &Args) -> i32 {
     }
 
     // 2) Authentication.
-    let client = crate::gateway::GatewayClient::new(&url.value, token.as_deref());
+    let client = crate::gateway::GatewayClient::with_credential(&url.value, credential);
     let auth_ok = match client.ping() {
         Ok(_) => {
             println!("  [2/3] authentication ✓ ping ok");
@@ -660,6 +880,26 @@ pub fn doctor(args: &Args) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_plain_http_sign_in_is_unencrypted_only_to_another_computer() {
+        assert_eq!(
+            unencrypted_host("http://192.0.2.1:9/").as_deref(),
+            Some("192.0.2.1:9")
+        );
+        assert_eq!(
+            unencrypted_host("http://gw.lan:8080").as_deref(),
+            Some("gw.lan:8080")
+        );
+        for safe in [
+            "https://gw.example.com",
+            "http://127.0.0.1:8080",
+            "http://localhost:8080",
+            "http://[::1]:8080",
+        ] {
+            assert_eq!(unencrypted_host(safe), None, "{safe}");
+        }
+    }
 
     #[test]
     fn parse_defaults_and_flags() {

@@ -18,7 +18,11 @@ cockpit — it starts runs, streams their ledgers live, renders reasoning cycles
 tool calls, and answers as they happen, resolves tool-approval and ask-user waits,
 steers the agent mid-run, and keeps a durable session with server-side history.
 
-Status: **0.15.0**, pre-alpha. What's new in 0.15.0: `@` mentions an entity from
+Status: **0.16.0**, pre-alpha. What's new in 0.16.0: on the computer that runs the
+gateway, `abstractcode` works with nothing to set up; `abstractcode login --account <name>`
+signs in with a password and `abstractcode logout` ends it; a saved sign-in is used only
+for its own gateway and wins over a token left in the shell; a picture in the
+conversation opens full-terminal on a click. What's new in 0.15.0: `@` mentions an entity from
 the conversation and every answer names its author (`✦ basic-agent · agent`,
 `● Castor · entity`); the agent leaves what you ask an entity to that entity, and
 a message to entities only does not reach it (`@` lists the agent first); one
@@ -228,16 +232,25 @@ You need a running AbstractGateway (the control plane that hosts the agent):
 
 ```sh
 abstractgateway serve                                  # or use an existing one
-abstractcode login --gateway-url http://127.0.0.1:8080 --token <token>
-abstractcode doctor                                # reachability · auth · catalog
 abstractcode                                       # launch the TUI
+```
+
+On the gateway's own computer, under the gateway's account, that is all: the
+gateway signs AbstractCode in. To use another account, or a gateway on another
+computer, sign in once:
+
+```sh
+abstractcode login --account <name>                # asks the password; saves a session
+abstractcode login --gateway-url https://gw.example.com --token <token>
+abstractcode doctor                                # reachability · auth · catalog
+abstractcode logout                                # remove the saved sign-in
 ```
 
 Archiving conversations, **Archived · N** and the gateway-default voice
 wording need AbstractGateway 0.13.0 or later.
 
-`login` verifies against the gateway before saving (flags/env only — it never
-prompts). The store is `~/.abstractcode/gateway.json`.
+`login` verifies against the gateway before saving; only the password of
+`--account` is asked. The store is `~/.abstractcode/gateway.json` (0600).
 
 Inside the app:
 
@@ -295,10 +308,12 @@ and does not print it a second time at the end.
 ```
 --gateway-url <URL> --token <TOK> connection (URL: flag > env > login store; token: flag >
                                   ABSTRACTCODE_GATEWAY_TOKEN (handed to this launch) >
-                                  login store (only for the URL it was saved for) >
+                                  your saved sign-in (only for the URL it was saved for) >
+                                  this computer's gateway (the pointer's URL only) >
                                   ABSTRACTGATEWAY_AUTH_TOKEN /
                                   ABSTRACTFLOW_GATEWAY_AUTH_TOKEN (left in the shell);
                                   --gateway is an alias)
+--account <NAME> [--password <P>] login: an account and its password (asked without echo)
 --session <ID>                    durable session id (default: fresh session)
 --resume                          reopen the gateway's newest session (`--continue` alias)
 --workflow <bundle[:flow]|default>  agent workflow (default: your /workflow
@@ -452,19 +467,38 @@ From install to your first gateway-hosted agent run.
 cargo install abstractcode
 ```
 
-## Connect once
+## Connect
+
+On the gateway's own computer, under the gateway's account, there is nothing
+to do: `abstractcode` is signed in by that gateway. The gateway keeps a
+credential for it in its data folder (`auth/local-terminal.json`, readable by
+its account only, accepted from this computer only), found through the local
+gateway pointer `~/.abstractframework/gateway.json`. It acts as the account
+the gateway names (the built-in admin on a new install).
+
+To use another account, or a gateway on another computer, sign in once:
 
 ```sh
-abstractcode login --gateway-url http://127.0.0.1:8080 --token <your-token>
+abstractcode login --account <name>          # the account as typed in the console's sign-in form
+abstractcode login --gateway-url https://gw.example.com --token <your-token>
 ```
 
-`login` takes the URL and token from flags or environment (it never prompts),
-verifies them against `GET /api/gateway/ping`, and only then saves them to
-`~/.abstractcode/gateway.json` (mode 0600 on unix).
+`--account` asks the password without showing it (`--password <value>` for a
+script) and saves the gateway's session, which lasts as long as the gateway
+says (30 days by default) and ends when the account's password or token
+changes. `--token` takes the token from the flag or the environment (it never
+prompts). Both are verified against the gateway, and only then saved to
+`~/.abstractcode/gateway.json` (mode 0600 on unix). `abstractcode logout`
+removes the saved sign-in and ends its session on the gateway it was saved
+for; on the gateway's computer the gateway's own sign-in then applies again.
+This computer's gateway proves it holds its sign-in before AbstractCode sends
+it (at launch and after any lost connection), and AbstractCode never follows a
+redirect to another address.
 A URL in the environment (`ABSTRACTCODE_GATEWAY_URL`, or the
 `ABSTRACTGATEWAY_*` equivalent) overrides the stored URL when set. For the
 token: `--token`, then `ABSTRACTCODE_GATEWAY_TOKEN` (a token handed to this
-launch, as the gateway's "Open in Terminal" does), then the store, then
+launch, as the gateway's "Open in Terminal" does), then the store, then this
+computer's gateway (for the pointer's address only), then
 `ABSTRACTGATEWAY_AUTH_TOKEN` / `ABSTRACTFLOW_GATEWAY_AUTH_TOKEN` (a token
 variable left in the shell), so a forgotten export never overrides the store.
 The stored token goes only to the gateway it was saved for: the stored URL,
@@ -482,8 +516,9 @@ abstractcode doctor
 # Result: HEALTHY
 ```
 
-`doctor` prints WHICH source provided the URL and token (flag, env, or the
-login store) — the antidote to a stale export silently pointing you at the
+`doctor` prints WHICH source provided the URL and token (flag, env, the
+login store, or this computer's gateway, and why the gateway's was not used
+when it was not) — the antidote to a stale export silently pointing you at the
 wrong gateway.
 
 ## First run
@@ -1047,7 +1082,9 @@ FILE: docs/api.md
 ```
 abstractcode [OPTIONS]                    launch the TUI
 abstractcode exec "<prompt>" [OPTIONS]    headless one-shot run
-abstractcode login [OPTIONS]              verify + persist credentials
+abstractcode login --account <NAME>       sign in with an account and its password (asked)
+abstractcode login --token <TOKEN>        sign in with a token
+abstractcode logout                       remove the saved sign-in (ends its session)
 abstractcode doctor [OPTIONS]             diagnose the connection
 abstractcode --caps                       terminal capability report
 abstractcode --help | --version
@@ -1058,7 +1095,9 @@ abstractcode --help | --version
 | Option | Meaning | Default |
 | --- | --- | --- |
 | `--gateway-url <URL>` | Gateway base URL (`--gateway` is an alias) | flag > env > login store (a saved `http://127.0.0.1:8080` gives way to the pointer) > the local gateway pointer `~/.abstractframework/gateway.json` (loopback URL, schema 1, a regular file you own that no other user can write, at most 64 KiB, checked on the opened file; anything else is ignored with one notice) > `http://127.0.0.1:8080` |
-| `--token <TOKEN>` | Bearer token | flag > `ABSTRACTCODE_GATEWAY_TOKEN` (a token handed to this launch) > login store (only for the URL it was saved for; a store with no URL, only for the pointer's or the default URL) > `ABSTRACTGATEWAY_AUTH_TOKEN` / `ABSTRACTFLOW_GATEWAY_AUTH_TOKEN` (a token variable left in the shell; legacy) > none. `login` reads all three variables before the login store |
+| `--token <TOKEN>` | Bearer token | flag > `ABSTRACTCODE_GATEWAY_TOKEN` (a token handed to this launch) > your saved sign-in, a token or a session (only for the URL it was saved for; a store with no URL, only for the pointer's or the default URL) > this computer's gateway (`<data_dir>/auth/local-terminal.json` named by the pointer: schema 1, a regular file you own that no other user can open, for the pointer's URL only; never saved, never printed) > `ABSTRACTGATEWAY_AUTH_TOKEN` / `ABSTRACTFLOW_GATEWAY_AUTH_TOKEN` (a token variable left in the shell; legacy) > none. `login --token` reads all three variables before the login store |
+| `--account <NAME>` | `login` (one warning line when the address is plain `http://` to another computer, also for `--token`): sign in with this account (as typed in the gateway console's sign-in form: its id or display name) and its password, asked without echo; saves the gateway's session (`"kind": "session"`), sent as `x-abstractgateway-session` plus `x-abstractgateway-csrf`, never as `Authorization` | — |
+| `--password <VALUE>` | `login --account`: the password, for scripts (visible to other users of the computer on a command line; prefer the prompt) | asked |
 | `--session <ID>` | Durable session id | a fresh mint (`acode-<hex>`); `--resume`/`--continue` reopens the last one |
 | `--ungated` | Run a gating-capable workflow unattended (`gating_mode=auto`, skips its approval pauses); also `--no-gate`/`--auto`. REFUSED unless `--permissions` is set on the same command line | gated |
 | `--reasoning <LEVEL>` | Reasoning effort: `none\|minimal\|low\|medium\|high\|xhigh\|auto` (also `--thinking`; validated at launch; works on `exec` too) | gateway default |
@@ -1091,7 +1130,7 @@ abstractcode --help | --version
 | Variable | Meaning |
 | --- | --- |
 | `ABSTRACTCODE_GATEWAY_URL` / `ABSTRACTFLOW_GATEWAY_URL` / `ABSTRACTGATEWAY_URL` | Legacy aliases of `--gateway-url` (the flag wins; first set wins; beats the login store) |
-| `ABSTRACTCODE_GATEWAY_TOKEN` / `ABSTRACTGATEWAY_AUTH_TOKEN` / `ABSTRACTFLOW_GATEWAY_AUTH_TOKEN` | Aliases of `--token`: `ABSTRACTCODE_GATEWAY_TOKEN` is a token handed to this launch and wins over the login store; the other two are a token variable left in the shell (legacy) and the login store wins over them when it applies to the URL in force. `login` reads all three before the login store, so a token in any of them replaces the saved one |
+| `ABSTRACTCODE_GATEWAY_TOKEN` / `ABSTRACTGATEWAY_AUTH_TOKEN` / `ABSTRACTFLOW_GATEWAY_AUTH_TOKEN` | Aliases of `--token`: `ABSTRACTCODE_GATEWAY_TOKEN` is a token handed to this launch and wins over the login store; the other two are a token variable left in the shell (legacy): the login store and this computer's gateway win over them when they apply to the URL in force. `login` reads all three before the login store, so a token in any of them replaces the saved one |
 | `ABSTRACTCODE_GATEWAY_CONNECTION_FILE` | Login store path (default `~/.abstractcode/gateway.json`) |
 | `ABSTRACTCODE_PREFS_FILE` | Preferences path (default `~/.abstractcode/prefs.json`) |
 | `ABSTRACTTUI_THEME` | Start theme id |
@@ -2851,12 +2890,20 @@ abstractcode is a network client for an AbstractGateway you control.
 Security-relevant surfaces:
 
 - **Credentials at rest**: the login store (`~/.abstractcode/gateway.json`)
-  holds the gateway bearer token and is written
+  holds the gateway bearer token or session and is written
   with mode 0600 on unix. Preferences (`~/.abstractcode/prefs.json`)
-  hold no secrets.
-- **Credentials in transit**: the token rides the `Authorization: Bearer`
-  header. Use HTTPS gateway URLs for non-loopback deployments; TLS is
-  provided by rustls through ureq.
+  hold no secrets. This computer's gateway credential (in the gateway's
+  data folder) is read only, never copied into the login store.
+- **Credentials in transit**: a token rides the `Authorization: Bearer`
+  header; a session rides `x-abstractgateway-session` plus
+  `x-abstractgateway-csrf`. Redirects are never followed, so no credential
+  is replayed to another host. This computer's gateway proves it holds its
+  local sign-in (an HMAC over a fresh nonce) before AbstractCode sends it,
+  at launch and again after any lost connection (a gateway that restarted
+  may have been replaced on its port).
+  `login` warns in one line when a password or token is about to travel
+  over plain http to another computer. Use HTTPS gateway URLs for
+  non-loopback deployments; TLS is provided by rustls through ureq.
 - **Untrusted render input**: everything streamed from a run ledger — model
   text, tool arguments and outputs, markdown, image artifact bytes — is
   treated as untrusted display data. Rendering is bounded (previews are
@@ -2921,6 +2968,8 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.16.0] - 2026-11-29
+
 ### Added
 
 - **A picture in the conversation opens when you click it.** Click the picture,
@@ -2928,6 +2977,28 @@ All notable changes to this project are documented here. The format follows
   fetched again from the gateway. This covers the image a sent attachment shows
   and a picture a run produced. The title names its size and pixel dimensions.
   A drag over the picture selects text. `Esc` or `Enter` closes it.
+- **Works on the gateway's computer with nothing to set up.** When AbstractCode
+  runs on the same computer and the same account as the gateway, a plain
+  `abstractcode` is signed in by that gateway (as the account it names: the
+  built-in admin on a new install), also after the gateway restarts and when
+  AbstractCode was installed later from the console's Apps tab. Your own
+  sign-in still wins; `abstractcode doctor` says which one is used, and why
+  the gateway's was not when it was not.
+- **Sign in with your account and password.** `abstractcode login --account
+  <name>` asks for the password without showing it (or takes `--password` in
+  a script) and saves the gateway's session. A session that has ended says so
+  at launch, with the line that signs in again. `abstractcode logout` removes
+  the saved sign-in and ends its session on the gateway it was saved for,
+  whatever address you give; Disconnect in the app does the same. Before
+  AbstractCode sends this computer's gateway sign-in, the gateway proves it
+  holds it (at launch, and again whenever the connection was lost), so a
+  program listening on its port while it is down gets nothing; once the
+  gateway is back, AbstractCode carries on by itself.
+- **A redirect is never followed.** A gateway address that answers with a
+  redirect is refused in plain words ("…answered with a redirect to <host>;
+  AbstractCode does not follow it"), so a saved sign-in never reaches another
+  host. `abstractcode login` warns in one line when a password or token is
+  about to travel unencrypted (plain `http://`) to another computer.
 
 ### Changed
 
@@ -2940,6 +3011,9 @@ All notable changes to this project are documented here. The format follows
   gateway address given with `--gateway-url` or the environment no longer
   receives it. When the gateway refuses a token that came from one of these
   variables, the launch, `exec`, `doctor` and `login` all name the variable.
+- **The "not signed in" message no longer names a gateway command.** It offers
+  `abstractcode login --account <name>`, `abstractcode login --token <value>`
+  and `abstractcode doctor`. The token order is now `--token`, then `ABSTRACTCODE_GATEWAY_TOKEN` (a token handed to this launch), then your saved sign-in for that gateway, then this computer's gateway (its local credential, for the local gateway pointer's address only), then `ABSTRACTGATEWAY_AUTH_TOKEN` / `ABSTRACTFLOW_GATEWAY_AUTH_TOKEN` (a token variable left in the shell), then none.
 
 ## [0.15.0] - 2026-11-10
 

@@ -12,7 +12,9 @@ The terminal client is the scriptable entry point.
 ```bash
 abstractcode                              # launch the interface
 abstractcode exec "<prompt>" [OPTIONS]    # headless one-shot run, prints events
-abstractcode login [OPTIONS]              # verify and persist gateway credentials
+abstractcode login --account <NAME>       # sign in with an account and its password (asked)
+abstractcode login --token <TOKEN>        # sign in with a gateway token
+abstractcode logout                       # remove the saved sign-in
 abstractcode doctor [OPTIONS]             # diagnose the gateway connection
 abstractcode --caps                       # print the terminal capability report
 ```
@@ -31,9 +33,12 @@ environment alias, then the login store at `~/.abstractcode/gateway.json`, then
 the local gateway pointer `~/.abstractframework/gateway.json`, then the default
 `http://127.0.0.1:8080`. The token resolves as `--token`, then
 `ABSTRACTCODE_GATEWAY_TOKEN` (a token handed to this launch), then the login
-store, only for the URL it was saved for (with no stored URL, only for the
-pointer's or the default URL), then `ABSTRACTGATEWAY_AUTH_TOKEN` /
-`ABSTRACTFLOW_GATEWAY_AUTH_TOKEN` (a token variable left in the shell). `doctor` prints which source won. `login` saves a
+store (a token or a session), only for the URL it was saved for (with no
+stored URL, only for the pointer's or the default URL), then this computer's
+gateway (its local credential, for the pointer's URL only), then
+`ABSTRACTGATEWAY_AUTH_TOKEN` / `ABSTRACTFLOW_GATEWAY_AUTH_TOKEN` (a token
+variable left in the shell). On the gateway's own computer and account, a
+plain `abstractcode` therefore needs no sign-in step. `doctor` prints which source won. `login` saves a
 gateway URL only when you give one (flag or environment), so a login never
 stops the client following the pointer.
 

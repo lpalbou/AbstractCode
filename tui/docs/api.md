@@ -5,7 +5,9 @@
 ```
 abstractcode [OPTIONS]                    launch the TUI
 abstractcode exec "<prompt>" [OPTIONS]    headless one-shot run
-abstractcode login [OPTIONS]              verify + persist credentials
+abstractcode login --account <NAME>       sign in with an account and its password (asked)
+abstractcode login --token <TOKEN>        sign in with a token
+abstractcode logout                       remove the saved sign-in (ends its session)
 abstractcode doctor [OPTIONS]             diagnose the connection
 abstractcode --caps                       terminal capability report
 abstractcode --help | --version
@@ -16,7 +18,9 @@ abstractcode --help | --version
 | Option | Meaning | Default |
 | --- | --- | --- |
 | `--gateway-url <URL>` | Gateway base URL (`--gateway` is an alias) | flag > env > login store (a saved `http://127.0.0.1:8080` gives way to the pointer) > the local gateway pointer `~/.abstractframework/gateway.json` (loopback URL, schema 1, a regular file you own that no other user can write, at most 64 KiB, checked on the opened file; anything else is ignored with one notice) > `http://127.0.0.1:8080` |
-| `--token <TOKEN>` | Bearer token | flag > `ABSTRACTCODE_GATEWAY_TOKEN` (a token handed to this launch) > login store (only for the URL it was saved for; a store with no URL, only for the pointer's or the default URL) > `ABSTRACTGATEWAY_AUTH_TOKEN` / `ABSTRACTFLOW_GATEWAY_AUTH_TOKEN` (a token variable left in the shell; legacy) > none. `login` reads all three variables before the login store |
+| `--token <TOKEN>` | Bearer token | flag > `ABSTRACTCODE_GATEWAY_TOKEN` (a token handed to this launch) > your saved sign-in, a token or a session (only for the URL it was saved for; a store with no URL, only for the pointer's or the default URL) > this computer's gateway (`<data_dir>/auth/local-terminal.json` named by the pointer: schema 1, a regular file you own that no other user can open, for the pointer's URL only; never saved, never printed) > `ABSTRACTGATEWAY_AUTH_TOKEN` / `ABSTRACTFLOW_GATEWAY_AUTH_TOKEN` (a token variable left in the shell; legacy) > none. `login --token` reads all three variables before the login store |
+| `--account <NAME>` | `login` (one warning line when the address is plain `http://` to another computer, also for `--token`): sign in with this account (as typed in the gateway console's sign-in form: its id or display name) and its password, asked without echo; saves the gateway's session (`"kind": "session"`), sent as `x-abstractgateway-session` plus `x-abstractgateway-csrf`, never as `Authorization` | — |
+| `--password <VALUE>` | `login --account`: the password, for scripts (visible to other users of the computer on a command line; prefer the prompt) | asked |
 | `--session <ID>` | Durable session id | a fresh mint (`acode-<hex>`); `--resume`/`--continue` reopens the last one |
 | `--ungated` | Run a gating-capable workflow unattended (`gating_mode=auto`, skips its approval pauses); also `--no-gate`/`--auto`. REFUSED unless `--permissions` is set on the same command line | gated |
 | `--reasoning <LEVEL>` | Reasoning effort: `none\|minimal\|low\|medium\|high\|xhigh\|auto` (also `--thinking`; validated at launch; works on `exec` too) | gateway default |
@@ -49,7 +53,7 @@ abstractcode --help | --version
 | Variable | Meaning |
 | --- | --- |
 | `ABSTRACTCODE_GATEWAY_URL` / `ABSTRACTFLOW_GATEWAY_URL` / `ABSTRACTGATEWAY_URL` | Legacy aliases of `--gateway-url` (the flag wins; first set wins; beats the login store) |
-| `ABSTRACTCODE_GATEWAY_TOKEN` / `ABSTRACTGATEWAY_AUTH_TOKEN` / `ABSTRACTFLOW_GATEWAY_AUTH_TOKEN` | Aliases of `--token`: `ABSTRACTCODE_GATEWAY_TOKEN` is a token handed to this launch and wins over the login store; the other two are a token variable left in the shell (legacy) and the login store wins over them when it applies to the URL in force. `login` reads all three before the login store, so a token in any of them replaces the saved one |
+| `ABSTRACTCODE_GATEWAY_TOKEN` / `ABSTRACTGATEWAY_AUTH_TOKEN` / `ABSTRACTFLOW_GATEWAY_AUTH_TOKEN` | Aliases of `--token`: `ABSTRACTCODE_GATEWAY_TOKEN` is a token handed to this launch and wins over the login store; the other two are a token variable left in the shell (legacy): the login store and this computer's gateway win over them when they apply to the URL in force. `login` reads all three before the login store, so a token in any of them replaces the saved one |
 | `ABSTRACTCODE_GATEWAY_CONNECTION_FILE` | Login store path (default `~/.abstractcode/gateway.json`) |
 | `ABSTRACTCODE_PREFS_FILE` | Preferences path (default `~/.abstractcode/prefs.json`) |
 | `ABSTRACTTUI_THEME` | Start theme id |

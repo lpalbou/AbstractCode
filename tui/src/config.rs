@@ -5,8 +5,10 @@
 //!   saved sign-in, then the local gateway pointer, then the default
 //!   ([`resolve_gateway_url`]).
 //! - The token: `--token`, then `ABSTRACTCODE_GATEWAY_TOKEN` (a token handed
-//!   to this launch), then the saved sign-in — only when the URL in force is
-//!   the one it was saved for — then `ABSTRACTGATEWAY_AUTH_TOKEN` /
+//!   to this launch), then the saved sign-in (a token or a session) — only
+//!   when the URL in force is the one it was saved for — then this
+//!   computer's gateway (its local terminal credential, for the local
+//!   gateway pointer's URL only), then `ABSTRACTGATEWAY_AUTH_TOKEN` /
 //!   `ABSTRACTFLOW_GATEWAY_AUTH_TOKEN` (a token variable left in the shell),
 //!   then none ([`resolve_gateway_token`]). `login` reads all three
 //!   variables before the saved sign-in ([`resolve_login_token`]).
@@ -30,6 +32,10 @@ pub struct Resolved {
     pub origin: UrlOrigin,
     /// A visible warning to show once (an ignored gateway pointer).
     pub warning: Option<String>,
+    /// The data folder the local gateway pointer names, when the URL came
+    /// from the pointer (where this computer's gateway keeps its local
+    /// terminal credential, [`crate::local_gateway`]).
+    pub pointer_data_dir: Option<PathBuf>,
 }
 
 /// Where a resolved gateway URL came from.
@@ -64,9 +70,13 @@ impl Resolved {
 #[derive(Debug, Clone)]
 pub struct Connection {
     pub base_url: String,
-    pub token: Option<String>,
-    /// Where `token` came from: a refused token is named by its source.
+    /// What this client presents: a token or a session.
+    pub credential: Option<crate::gateway::Credential>,
+    /// Where `credential` came from: a refused one is named by its source.
     pub token_source: TokenSource,
+    /// Why this computer's gateway credential was not used, when it was
+    /// not (the not-signed-in message and `doctor` say it).
+    pub local_note: Option<String>,
     /// Shown once at launch (an ignored gateway pointer).
     pub warning: Option<String>,
     /// The URL `abstractcode login` would save ([`Resolved::url_to_save`]):
@@ -190,6 +200,7 @@ pub(crate) fn resolve_gateway_url_with(
         source,
         origin,
         warning: None,
+        pointer_data_dir: None,
     };
     if let Some(e) = explicit {
         if !e.trim().trim_end_matches('/').is_empty() {
@@ -215,13 +226,16 @@ pub(crate) fn resolve_gateway_url_with(
         );
     }
     let path = crate::gateway_pointer::pointer_path(home);
-    let warning = match crate::gateway_pointer::read_pointer(&path) {
+    let (pointer, data_dir) = crate::gateway_pointer::read_pointer_with_data_dir(&path);
+    let warning = match pointer {
         crate::gateway_pointer::Pointer::Found { url } => {
-            return done(
+            let mut r = done(
                 &url,
                 format!("gateway pointer ({})", path.display()),
                 UrlOrigin::Pointer,
             );
+            r.pointer_data_dir = data_dir;
+            return r;
         }
         crate::gateway_pointer::Pointer::Missing => None,
         crate::gateway_pointer::Pointer::Refused { warning } => Some(warning),
@@ -267,8 +281,14 @@ const TOKEN_ENV_VARS: [&str; 3] = [
 pub enum TokenSource {
     /// `--token`.
     Flag,
-    /// The saved sign-in written by `abstractcode login` (its path).
+    /// The token saved by `abstractcode login --token` (the store's path).
     Login(PathBuf),
+    /// The session saved by `abstractcode login --account` (the store's
+    /// path, and the account it signed in).
+    Session { path: PathBuf, account: String },
+    /// This computer's gateway: its local terminal credential (the file,
+    /// and the account it acts as).
+    Local { path: PathBuf, account: String },
     /// A legacy environment variable (its name).
     Env(&'static str),
     /// No token.
@@ -276,20 +296,27 @@ pub enum TokenSource {
 }
 
 impl TokenSource {
-    /// The label `doctor` prints: `flag`, `login (<path>)`, `env <NAME>`,
-    /// `none`.
+    /// The label `doctor` prints.
     pub fn label(&self) -> String {
         match self {
             TokenSource::Flag => "flag".into(),
             TokenSource::Login(path) => format!("login ({})", path.display()),
+            TokenSource::Session { path, account } => format!(
+                "login ({}): signed in as {account} with a password",
+                path.display()
+            ),
+            TokenSource::Local { path, account } => {
+                format!("this computer's gateway, as {account} ({})", path.display())
+            }
             TokenSource::Env(name) => format!("env {name}"),
             TokenSource::None => "none".into(),
         }
     }
 }
 
-/// The saved sign-in's token, only when the URL in force is the one it was
-/// saved for: a saved token is never sent to another gateway.
+/// The saved sign-in's credential and source, only when the URL in force is
+/// the one it was saved for: a saved token or session is never sent to
+/// another gateway.
 ///
 /// - The store holds a URL: the URL in force must equal it.
 /// - The store holds no URL (the installer's shape: it signs this computer's
@@ -302,9 +329,38 @@ impl TokenSource {
 /// URLs are compared as text after the resolver's own normalisation
 /// (trimmed, no trailing slash) and nothing else: `http://localhost:8080`
 /// and `http://127.0.0.1:8080` differ, as do two spellings of one host.
-fn saved_token_for(url: &Resolved, login_store: &std::path::Path) -> Option<String> {
+///
+/// The store's `kind` says what it holds, so a token and a session are
+/// never confused: absent or `"token"` = `token`; `"session"` = `session`
+/// plus its `csrf`; any other kind is not read.
+fn saved_credential_for(
+    url: &Resolved,
+    login_store: &std::path::Path,
+) -> Option<(crate::gateway::Credential, TokenSource)> {
+    use crate::gateway::Credential;
     let store = read_json_file(&login_store.to_path_buf());
-    let token = store_string(&store, "token")?;
+    let found = match store_string(&store, "kind").as_deref() {
+        None | Some("token") => {
+            let token = store_string(&store, "token")?;
+            (
+                Credential::Bearer(token),
+                TokenSource::Login(login_store.to_path_buf()),
+            )
+        }
+        Some("session") => {
+            let session = store_string(&store, "session")?;
+            let csrf = store_string(&store, "csrf")?;
+            let account = store_string(&store, "account").unwrap_or_default();
+            (
+                Credential::Session { session, csrf },
+                TokenSource::Session {
+                    path: login_store.to_path_buf(),
+                    account,
+                },
+            )
+        }
+        Some(_) => return None,
+    };
     let applies = match saved_url(&store) {
         Some(saved) if url.value == saved => true,
         Some(saved) if saved != DEFAULT_GATEWAY_URL => false,
@@ -313,15 +369,41 @@ fn saved_token_for(url: &Resolved, login_store: &std::path::Path) -> Option<Stri
             UrlOrigin::Pointer | UrlOrigin::Default | UrlOrigin::Login
         ),
     };
-    applies.then_some(token)
+    applies.then_some(found)
 }
 
-/// Resolve the gateway auth token for `url`, the URL in force ->
-/// (token or None, where it came from).
+/// This computer's gateway credential for `url`, or why it cannot be used.
+/// Looked for only when the URL in force came from the local gateway
+/// pointer: a URL from a flag, the environment or a saved sign-in is
+/// another choice, and gets nothing from here.
+pub fn local_credential(url: &Resolved) -> Result<crate::local_gateway::LocalCredential, String> {
+    if url.origin != UrlOrigin::Pointer {
+        return Err(match url.origin {
+            UrlOrigin::Default => {
+                "this computer's gateway was not found: there is no local gateway pointer \
+                 (~/.abstractframework/gateway.json) to name it"
+                    .to_string()
+            }
+            _ => format!(
+                "the gateway's address came from {}, so this computer's gateway sign-in is not used",
+                url.source
+            ),
+        });
+    }
+    let Some(dir) = url.pointer_data_dir.as_deref() else {
+        return Err("the local gateway pointer names no data folder".into());
+    };
+    crate::local_gateway::read_credential(dir, &url.value)
+}
+
+/// Resolve the credential for `url`, the URL in force -> (credential or
+/// None, where it came from).
 ///
 /// `--token`, then `ABSTRACTCODE_GATEWAY_TOKEN` (a token handed to this
-/// launch), then the saved sign-in (`abstractcode login`) when it was saved
-/// for this URL ([`saved_token_for`]), then `ABSTRACTGATEWAY_AUTH_TOKEN` /
+/// launch), then the saved sign-in (`abstractcode login`, a token or a
+/// session) when it was saved for this URL ([`saved_credential_for`]), then
+/// this computer's gateway (its local terminal credential, only for the
+/// pointer's URL: [`local_credential`]), then `ABSTRACTGATEWAY_AUTH_TOKEN` /
 /// `ABSTRACTFLOW_GATEWAY_AUTH_TOKEN` (a token variable left in the shell:
 /// ambient, legacy), then none. A token variable left in the shell never
 /// overrides a saved sign-in, and a saved sign-in never goes to another
@@ -329,43 +411,125 @@ fn saved_token_for(url: &Resolved, login_store: &std::path::Path) -> Option<Stri
 pub fn resolve_gateway_token(
     explicit: Option<&str>,
     url: &Resolved,
-) -> (Option<String>, TokenSource) {
-    resolve_gateway_token_from(explicit, url, &login_store_path(), &trimmed_env)
+) -> (Option<crate::gateway::Credential>, TokenSource) {
+    let (credential, source, _) = resolve_gateway_token_noted(explicit, url);
+    (credential, source)
 }
 
-/// [`resolve_gateway_token`] over an explicit login store and environment
-/// (tests).
+/// [`resolve_gateway_token`] plus, when this computer's gateway credential
+/// was not used, why (`doctor` and the not-signed-in message say it). The
+/// local credential is used only after the gateway proved it holds it
+/// ([`crate::local_gateway::prove_holder`], one request per resolution).
+pub fn resolve_gateway_token_noted(
+    explicit: Option<&str>,
+    url: &Resolved,
+) -> (
+    Option<crate::gateway::Credential>,
+    TokenSource,
+    Option<String>,
+) {
+    resolve_gateway_token_proved(
+        explicit,
+        url,
+        &login_store_path(),
+        &trimmed_env,
+        &|url, local| {
+            crate::local_gateway::prove_holder(&url.value, local).map_err(|e| e.to_string())
+        },
+    )
+}
+
+/// The proof step of the local credential: `Ok` = send the token.
+pub(crate) type ProveHolder<'a> =
+    &'a dyn Fn(&Resolved, &crate::local_gateway::LocalCredential) -> Result<(), String>;
+
+/// [`resolve_gateway_token`] over an explicit login store and environment,
+/// with the proof step accepted (tests of the order and the file checks).
+#[cfg(test)]
 pub(crate) fn resolve_gateway_token_from(
     explicit: Option<&str>,
     url: &Resolved,
     login_store: &std::path::Path,
     env: &dyn Fn(&str) -> Option<String>,
-) -> (Option<String>, TokenSource) {
-    if let Some(t) = explicit.map(str::trim).filter(|t| !t.is_empty()) {
-        return (Some(t.to_string()), TokenSource::Flag);
-    }
-    if let Some(v) = env(HANDED_TOKEN_ENV) {
-        return (Some(v), TokenSource::Env(HANDED_TOKEN_ENV));
-    }
-    if let Some(v) = saved_token_for(url, login_store) {
-        return (Some(v), TokenSource::Login(login_store.to_path_buf()));
-    }
-    for name in AMBIENT_TOKEN_ENV_VARS {
-        if let Some(v) = env(name) {
-            return (Some(v), TokenSource::Env(name));
-        }
-    }
-    (None, TokenSource::None)
+) -> (Option<crate::gateway::Credential>, TokenSource) {
+    let (credential, source, _) =
+        resolve_gateway_token_proved(explicit, url, login_store, env, &|_, _| Ok(()));
+    (credential, source)
 }
 
-/// The token `abstractcode login` verifies against `url` and saves ->
-/// (token or None, where it came from): the flag, then the environment
-/// (all three variables), then the saved sign-in (verified again) when it
-/// was saved for this URL, then none. `login` WRITES the saved sign-in, so a
+/// The resolution itself, with the proof step given.
+pub(crate) fn resolve_gateway_token_proved(
+    explicit: Option<&str>,
+    url: &Resolved,
+    login_store: &std::path::Path,
+    env: &dyn Fn(&str) -> Option<String>,
+    prove: ProveHolder,
+) -> (
+    Option<crate::gateway::Credential>,
+    TokenSource,
+    Option<String>,
+) {
+    use crate::gateway::Credential;
+    if let Some(t) = explicit.map(str::trim).filter(|t| !t.is_empty()) {
+        return (
+            Some(Credential::Bearer(t.to_string())),
+            TokenSource::Flag,
+            None,
+        );
+    }
+    if let Some(v) = env(HANDED_TOKEN_ENV) {
+        return (
+            Some(Credential::Bearer(v)),
+            TokenSource::Env(HANDED_TOKEN_ENV),
+            None,
+        );
+    }
+    if let Some((credential, source)) = saved_credential_for(url, login_store) {
+        return (Some(credential), source, None);
+    }
+    let note = match local_credential(url) {
+        Ok(local) => {
+            let epoch = crate::gateway::current_connection_epoch();
+            match prove(url, &local) {
+                Ok(()) => {
+                    let source = TokenSource::Local {
+                        path: local.path.clone(),
+                        account: local.user_id.clone(),
+                    };
+                    // Sent only through its gate: proven now, it proves again
+                    // after any lost connection (`gateway::LocalGate`).
+                    let gate = crate::gateway::LocalGate::proven_at(&url.value, local, epoch);
+                    return (
+                        Some(Credential::Local(std::sync::Arc::new(gate))),
+                        source,
+                        None,
+                    );
+                }
+                Err(why) => why,
+            }
+        }
+        Err(why) => why,
+    };
+    for name in AMBIENT_TOKEN_ENV_VARS {
+        if let Some(v) = env(name) {
+            return (
+                Some(Credential::Bearer(v)),
+                TokenSource::Env(name),
+                Some(note),
+            );
+        }
+    }
+    (None, TokenSource::None, Some(note))
+}
+
+/// The token `abstractcode login --token` verifies against `url` and saves
+/// -> (token or None, where it came from): the flag, then the environment
+/// (all three variables), then the saved TOKEN (verified again) when it was
+/// saved for this URL, then none. `login` WRITES the saved sign-in, so a
 /// token it is handed replaces it: the installer hands the admin token
 /// through `ABSTRACTCODE_GATEWAY_TOKEN` and must be able to replace a stale
 /// one. The saved token is never verified against, nor saved under, another
-/// gateway's URL.
+/// gateway's URL; this computer's gateway credential is never saved.
 pub fn resolve_login_token(
     explicit: Option<&str>,
     url: &Resolved,
@@ -389,17 +553,54 @@ pub(crate) fn resolve_login_token_from(
             return (Some(v), TokenSource::Env(name));
         }
     }
-    resolve_gateway_token_from(None, url, login_store, &|_| None)
+    match saved_credential_for(url, login_store) {
+        Some((crate::gateway::Credential::Bearer(t), source)) => (Some(t), source),
+        _ => (None, TokenSource::None),
+    }
+}
+
+/// The saved sign-in that applies to `url` (a token or a session), for
+/// `login` (a bare `login` checks a saved session again) and `logout`.
+pub fn saved_sign_in(url: &Resolved) -> Option<(crate::gateway::Credential, TokenSource)> {
+    saved_credential_for(url, &login_store_path())
+}
+
+/// The saved session, wherever it is for, with the address it was saved
+/// for: the stored URL, else (none stored) this computer's gateway as the
+/// URL resolution finds it without a flag or the environment (the pointer,
+/// else the default). `logout` ends a session THERE, whatever URL is given.
+pub fn saved_session_and_its_gateway() -> Option<(crate::gateway::Credential, String, String)> {
+    saved_session_and_its_gateway_in(&home_dir(), &login_store_path())
+}
+
+pub(crate) fn saved_session_and_its_gateway_in(
+    home: &std::path::Path,
+    login_store: &std::path::Path,
+) -> Option<(crate::gateway::Credential, String, String)> {
+    let store = read_json_file(&login_store.to_path_buf());
+    if store_string(&store, "kind").as_deref() != Some("session") {
+        return None;
+    }
+    let session = store_string(&store, "session")?;
+    let csrf = store_string(&store, "csrf")?;
+    let account = store_string(&store, "account").unwrap_or_default();
+    let at = resolve_gateway_url_with(None, home, login_store, &|_| None).value;
+    Some((
+        crate::gateway::Credential::Session { session, csrf },
+        account,
+        at,
+    ))
 }
 
 pub fn resolve_connection(url_flag: Option<&str>, token_flag: Option<&str>) -> Connection {
     let url = resolve_gateway_url(url_flag);
-    let (token, token_source) = resolve_gateway_token(token_flag, &url);
+    let (credential, token_source, local_note) = resolve_gateway_token_noted(token_flag, &url);
     Connection {
         url_to_save: url.url_to_save().map(str::to_string),
         base_url: url.value,
-        token,
+        credential,
         token_source,
+        local_note,
         warning: url.warning,
     }
 }
@@ -414,25 +615,68 @@ pub fn write_login(base_url: Option<&str>, token: Option<&str>) -> std::io::Resu
     Ok(path)
 }
 
-/// [`write_login`] at an explicit path (tests).
+/// [`write_login`] at an explicit path (tests). A token is saved with
+/// `"kind": "token"`; no token (a gateway that asked for none, or a
+/// sign-out) saves no kind and no credential.
 pub(crate) fn write_login_to(
     path: &std::path::Path,
     base_url: Option<&str>,
     token: Option<&str>,
 ) -> std::io::Result<()> {
+    let token = token.map(|t| t.trim()).filter(|t| !t.is_empty());
+    let mut payload = json!({
+        "token": token,
+        "verified_at": now_iso_utc(),
+    });
+    if token.is_some() {
+        payload["kind"] = json!("token");
+    }
+    write_store(path, base_url, payload)
+}
+
+/// Persist a session from `abstractcode login --account` (0600): `"kind":
+/// "session"`, the session and its CSRF token, the account, and when the
+/// gateway said it ends.
+pub fn write_session_login(
+    base_url: Option<&str>,
+    grant: &crate::gateway::SessionGrant,
+) -> std::io::Result<PathBuf> {
+    let path = login_store_path();
+    write_session_login_to(&path, base_url, grant)?;
+    Ok(path)
+}
+
+/// [`write_session_login`] at an explicit path (tests).
+pub(crate) fn write_session_login_to(
+    path: &std::path::Path,
+    base_url: Option<&str>,
+    grant: &crate::gateway::SessionGrant,
+) -> std::io::Result<()> {
+    let payload = json!({
+        "kind": "session",
+        "session": grant.session,
+        "csrf": grant.csrf,
+        "account": grant.user_id,
+        "expires_at": grant.expires_at,
+        "verified_at": now_iso_utc(),
+    });
+    write_store(path, base_url, payload)
+}
+
+fn write_store(
+    path: &std::path::Path,
+    base_url: Option<&str>,
+    mut payload: Value,
+) -> std::io::Result<()> {
     let path = path.to_path_buf();
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
-    let mut payload = json!({
-        "token": token.map(|t| t.trim()).filter(|t| !t.is_empty()),
-        "verified_at": now_iso_utc(),
-    });
     if let Some(url) = base_url {
         payload["base_url"] = json!(url.trim().trim_end_matches('/'));
     }
-    // The token is a credential at rest: created 0600 from the start, never
-    // through a symlink (`write_private_atomically`).
+    // The store holds a credential at rest: created 0600 from the start,
+    // never through a symlink (`write_private_atomically`).
     let text = format!(
         "{}\n",
         serde_json::to_string_pretty(&payload).unwrap_or_default()
@@ -1627,8 +1871,21 @@ mod tests {
         env: &dyn Fn(&str) -> Option<String>,
     ) -> (Resolved, Option<String>, TokenSource) {
         let url = resolve_gateway_url_with(url_flag, &scratch_home(store), store, env);
-        let (token, source) = resolve_gateway_token_from(token_flag, &url, store, env);
+        let (token, source) = bearer(resolve_gateway_token_from(token_flag, &url, store, env));
         (url, token, source)
+    }
+
+    /// A resolution with its Bearer token as text (a session reads as
+    /// "session:<value>", so a test can never mistake one for a token).
+    fn bearer(
+        r: (Option<crate::gateway::Credential>, TokenSource),
+    ) -> (Option<String>, TokenSource) {
+        let text = r.0.map(|c| match c {
+            crate::gateway::Credential::Bearer(t) => t,
+            crate::gateway::Credential::Session { session, .. } => format!("session:{session}"),
+            crate::gateway::Credential::Local(gate) => gate.token().to_string(),
+        });
+        (text, r.1)
     }
 
     /// A URL as the resolver would hand it over (no file needed).
@@ -1638,6 +1895,7 @@ mod tests {
             source: "test".into(),
             origin,
             warning: None,
+            pointer_data_dir: None,
         }
     }
 
@@ -1702,7 +1960,7 @@ mod tests {
         ] {
             let env = env_of(&[("ABSTRACTCODE_GATEWAY_TOKEN", "agtui_handed")]);
             assert_eq!(
-                resolve_gateway_token_from(None, &u, &store, &env)
+                bearer(resolve_gateway_token_from(None, &u, &store, &env))
                     .0
                     .as_deref(),
                 Some("agtui_handed"),
@@ -1810,14 +2068,20 @@ mod tests {
         let store = scratch_store("old-default", Some((Some(DEFAULT_GATEWAY_URL), "agw_a")));
         let ptr = resolved("http://127.0.0.1:8123", UrlOrigin::Pointer);
         assert_eq!(
-            resolve_gateway_token_from(None, &ptr, &store, &env_of(&[]))
+            bearer(resolve_gateway_token_from(None, &ptr, &store, &env_of(&[])))
                 .0
                 .as_deref(),
             Some("agw_a")
         );
         let flag = resolved("http://127.0.0.1:8123", UrlOrigin::Flag);
         assert_eq!(
-            resolve_gateway_token_from(None, &flag, &store, &env_of(&[])).0,
+            bearer(resolve_gateway_token_from(
+                None,
+                &flag,
+                &store,
+                &env_of(&[])
+            ))
+            .0,
             None
         );
         let _ = fs::remove_dir_all(scratch_home(&store));
@@ -1897,6 +2161,225 @@ mod tests {
         let (_, token, source) = launch_resolve(None, None, &store, &env_of(&[]));
         assert_eq!((token, source), (None, TokenSource::None));
         assert_eq!(TokenSource::None.label(), "none");
+        let _ = fs::remove_dir_all(scratch_home(&store));
+    }
+
+    /// A scratch home whose local gateway pointer names `url` and a data
+    /// folder holding this computer's gateway credential `cred` (JSON) at
+    /// `mode`. Returns (home, login store path, credential path).
+    #[cfg(unix)]
+    fn local_home(tag: &str, url: &str, cred: &str, mode: u32) -> (PathBuf, PathBuf, PathBuf) {
+        use std::os::unix::fs::PermissionsExt;
+        let store = scratch_store(tag, None);
+        let home = scratch_home(&store);
+        let data = home.join("gw-data");
+        let file = crate::local_gateway::credential_path(&data);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(&file, cred).unwrap();
+        fs::set_permissions(&file, fs::Permissions::from_mode(mode)).unwrap();
+        let pointer = crate::gateway_pointer::pointer_path(&home);
+        fs::create_dir_all(pointer.parent().unwrap()).unwrap();
+        fs::write(
+            &pointer,
+            format!(
+                r#"{{"schema":1,"url":"{url}","data_dir":"{}"}}"#,
+                data.display()
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(&pointer, fs::Permissions::from_mode(0o600)).unwrap();
+        (home, store, file)
+    }
+
+    const LOCAL_URL: &str = "http://127.0.0.1:8123";
+
+    fn local_cred(url: &str) -> String {
+        format!(
+            r#"{{"schema":1,"token":"aglocal_x","url":"{url}","acts_as":{{"tenant_id":"default","user_id":"admin"}}}}"#
+        )
+    }
+
+    /// No sign-in on the gateway's computer: this computer's gateway signs
+    /// the launch in, for the pointer's URL, as the account it names.
+    #[cfg(unix)]
+    #[test]
+    fn with_no_sign_in_this_computers_gateway_is_used_for_the_pointers_url() {
+        let (home, store, file) = local_home("local-ok", LOCAL_URL, &local_cred(LOCAL_URL), 0o600);
+        let (url, token, source) = launch_resolve(None, None, &store, &env_of(&[]));
+        assert_eq!(url.origin, UrlOrigin::Pointer);
+        assert_eq!(
+            (token, source),
+            (
+                Some("aglocal_x".into()),
+                TokenSource::Local {
+                    path: file,
+                    account: "admin".into()
+                }
+            )
+        );
+        let _ = fs::remove_dir_all(home);
+    }
+
+    /// The same URL given by a flag or the environment is another choice:
+    /// the local credential is not used (a shell token variable then is).
+    #[cfg(unix)]
+    #[test]
+    fn this_computers_gateway_is_not_used_for_a_url_from_a_flag_or_the_environment() {
+        let (home, store, _) = local_home("local-flag", LOCAL_URL, &local_cred(LOCAL_URL), 0o600);
+        let (_, token, _) = launch_resolve(Some(LOCAL_URL), None, &store, &env_of(&[]));
+        assert_eq!(token, None);
+        let env = env_of(&[("ABSTRACTCODE_GATEWAY_URL", LOCAL_URL)]);
+        let (url, token, _) = launch_resolve(None, None, &store, &env);
+        assert_eq!((url.origin, token), (UrlOrigin::Env, None));
+        let env = env_of(&[
+            ("ABSTRACTCODE_GATEWAY_URL", LOCAL_URL),
+            ("ABSTRACTGATEWAY_AUTH_TOKEN", "agw_shell"),
+        ]);
+        let (_, token, _) = launch_resolve(None, None, &store, &env);
+        assert_eq!(token.as_deref(), Some("agw_shell"));
+        let _ = fs::remove_dir_all(home);
+    }
+
+    /// Each structural check refuses the file, and says which one failed.
+    #[cfg(unix)]
+    #[test]
+    fn a_local_credential_failing_a_check_is_not_used_and_says_why() {
+        let cases: [(&str, String, u32, &str); 5] = [
+            (
+                "group",
+                local_cred(LOCAL_URL),
+                0o640,
+                "other users can open it (mode 640)",
+            ),
+            (
+                "other",
+                local_cred(LOCAL_URL),
+                0o604,
+                "other users can open it (mode 604)",
+            ),
+            (
+                "url",
+                local_cred("http://127.0.0.1:9999"),
+                0o600,
+                "it is for http://127.0.0.1:9999, not for http://127.0.0.1:8123",
+            ),
+            (
+                "schema",
+                local_cred(LOCAL_URL).replace(r#""schema":1"#, r#""schema":2"#),
+                0o600,
+                "unknown schema 2",
+            ),
+            (
+                "token",
+                local_cred(LOCAL_URL).replace("aglocal_x", ""),
+                0o600,
+                "it holds no token",
+            ),
+        ];
+        for (tag, cred, mode, why) in cases {
+            let (home, store, _) = local_home(&format!("local-{tag}"), LOCAL_URL, &cred, mode);
+            let (url, token, source) = launch_resolve(None, None, &store, &env_of(&[]));
+            assert_eq!((token, source), (None, TokenSource::None), "{tag}");
+            let note = local_credential(&url).unwrap_err();
+            assert!(note.contains(why), "{tag}: {note}");
+            let _ = fs::remove_dir_all(home);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_local_credential_that_is_a_link_or_belongs_to_another_user_is_not_used() {
+        use std::os::unix::fs::MetadataExt;
+        let (home, store, file) =
+            local_home("local-link", LOCAL_URL, &local_cred(LOCAL_URL), 0o600);
+        let mine = fs::metadata(&file).unwrap().uid();
+        let foreign =
+            crate::local_gateway::read_credential_as(&file, mine + 1, LOCAL_URL).unwrap_err();
+        assert!(foreign.contains("it belongs to another user"), "{foreign}");
+        assert!(crate::local_gateway::read_credential_as(&file, mine, LOCAL_URL).is_ok());
+        let real = file.with_file_name("real.json");
+        fs::rename(&file, &real).unwrap();
+        std::os::unix::fs::symlink(&real, &file).unwrap();
+        let (url, token, _) = launch_resolve(None, None, &store, &env_of(&[]));
+        assert_eq!(token, None);
+        assert!(
+            local_credential(&url)
+                .unwrap_err()
+                .contains("it is a symbolic link"),
+            "{:?}",
+            local_credential(&url)
+        );
+        let _ = fs::remove_dir_all(home);
+    }
+
+    /// `--token`, a token handed to this launch and a saved sign-in each win
+    /// over this computer's gateway; it wins over a shell token variable.
+    #[cfg(unix)]
+    #[test]
+    fn the_local_credential_sits_after_a_saved_sign_in_and_before_a_shell_variable() {
+        let (home, store, _) = local_home("local-order", LOCAL_URL, &local_cred(LOCAL_URL), 0o600);
+        let shell = env_of(&[("ABSTRACTGATEWAY_AUTH_TOKEN", "agw_shell")]);
+        let (_, token, _) = launch_resolve(None, Some("agw_flag"), &store, &shell);
+        assert_eq!(token.as_deref(), Some("agw_flag"));
+        let handed = env_of(&[("ABSTRACTCODE_GATEWAY_TOKEN", "agtui_handed")]);
+        let (_, token, _) = launch_resolve(None, None, &store, &handed);
+        assert_eq!(token.as_deref(), Some("agtui_handed"));
+        let (_, token, source) = launch_resolve(None, None, &store, &shell);
+        assert_eq!(token.as_deref(), Some("aglocal_x"), "{source:?}");
+        write_login_to(&store, None, Some("agw_saved")).unwrap();
+        let (_, token, _) = launch_resolve(None, None, &store, &shell);
+        assert_eq!(token.as_deref(), Some("agw_saved"));
+        // `login --token` with nothing handed never takes (so never saves) it.
+        write_login_to(&store, None, None).unwrap();
+        let u = resolve_gateway_url_with(None, &home, &store, &env_of(&[]));
+        assert_eq!(
+            resolve_login_token_from(None, &u, &store, &env_of(&[])),
+            (None, TokenSource::None)
+        );
+        let _ = fs::remove_dir_all(home);
+    }
+
+    /// The store says what it holds: a session is never read as a token, a
+    /// token never as a session, and an unknown kind is not read at all.
+    #[test]
+    fn the_store_kind_keeps_a_token_and_a_session_apart() {
+        let store = scratch_store("kind", None);
+        let here = resolved(DEFAULT_GATEWAY_URL, UrlOrigin::Default);
+        let grant = crate::gateway::SessionGrant {
+            session: "agws_s.sig".into(),
+            csrf: "agcsrf_c".into(),
+            user_id: "laurent".into(),
+            expires_at: Some("2026-12-29T10:00:00+00:00".into()),
+        };
+        write_session_login_to(&store, None, &grant).unwrap();
+        let (cred, source) = resolve_gateway_token_from(None, &here, &store, &env_of(&[]));
+        assert_eq!(
+            cred,
+            Some(crate::gateway::Credential::Session {
+                session: "agws_s.sig".into(),
+                csrf: "agcsrf_c".into()
+            })
+        );
+        assert_eq!(
+            source,
+            TokenSource::Session {
+                path: store.clone(),
+                account: "laurent".into()
+            }
+        );
+        // `login --token` with nothing handed does not take a session as a token.
+        assert_eq!(
+            resolve_login_token_from(None, &here, &store, &env_of(&[])),
+            (None, TokenSource::None)
+        );
+        write_login_to(&store, None, Some("agw_t")).unwrap();
+        let raw = fs::read_to_string(&store).unwrap();
+        assert!(raw.contains(r#""kind": "token""#), "{raw}");
+        fs::write(&store, r#"{"kind":"passkey","token":"agw_t"}"#).unwrap();
+        assert_eq!(
+            resolve_gateway_token_from(None, &here, &store, &env_of(&[])),
+            (None, TokenSource::None)
+        );
         let _ = fs::remove_dir_all(scratch_home(&store));
     }
 }
