@@ -7,7 +7,11 @@ cockpit — it starts runs, streams their ledgers live, renders reasoning cycles
 tool calls, and answers as they happen, resolves tool-approval and ask-user waits,
 steers the agent mid-run, and keeps a durable session with server-side history.
 
-Status: **0.15.0**, pre-alpha. What's new in 0.15.0: `@` mentions an entity from
+Status: **0.16.0**, pre-alpha. What's new in 0.16.0: on the computer that runs the
+gateway, `abstractcode` works with nothing to set up; `abstractcode login --account <name>`
+signs in with a password and `abstractcode logout` ends it; a saved sign-in is used only
+for its own gateway and wins over a token left in the shell; a picture in the
+conversation opens full-terminal on a click. What's new in 0.15.0: `@` mentions an entity from
 the conversation and every answer names its author (`✦ basic-agent · agent`,
 `● Castor · entity`); the agent leaves what you ask an entity to that entity, and
 a message to entities only does not reach it (`@` lists the agent first); one
