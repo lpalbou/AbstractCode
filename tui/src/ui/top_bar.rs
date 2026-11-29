@@ -126,13 +126,23 @@ fn account_items(account: &AccountIdentity, gateway_label: &str) -> Vec<ContextM
     items
 }
 
+/// The open account menu is still the top-most overlay: no dialog is open
+/// and nothing opened above it (a toast aside: it takes no input).
+fn account_menu_on_top(ctx: &UiCtx, z: i32) -> bool {
+    use abstracttui::app::TOAST_Z;
+    let top = ctx.overlays.top_z();
+    !ctx.modal_open() && (top == z || (top == TOAST_Z && z < TOAST_Z))
+}
+
 /// Open the account menu. A menu's rows are fixed when it opens, so while
 /// it is open a change of the identity (the `/me` answer arriving) reopens
-/// it in place with the new rows.
+/// it in place with the new rows, only while it is the top-most overlay;
+/// otherwise it is rebuilt the next time it opens.
 pub fn open_account(cx: Scope, store: Store, ctx: &UiCtx, anchor: Rect) {
     ctx.send(Cmd::LoadAccount);
     let watch = cx.child();
-    let popup: Rc<RefCell<Option<Popup>>> = Rc::default();
+    // The open menu and its overlay z (it opens above everything live).
+    let popup: Rc<RefCell<Option<(Popup, i32)>>> = Rc::default();
     let shown: Rc<RefCell<Vec<ContextMenuItem>>> = Rc::default();
     let replacing = Rc::new(Cell::new(false));
     let closed = Rc::new(Cell::new(false));
@@ -146,7 +156,14 @@ pub fn open_account(cx: Scope, store: Store, ctx: &UiCtx, anchor: Rect) {
         if *shown.borrow() == items {
             return;
         }
-        let previous = popup.borrow_mut().take();
+        let on_top = popup
+            .borrow()
+            .as_ref()
+            .is_none_or(|(_, z)| account_menu_on_top(&context, *z));
+        if !on_top {
+            return;
+        }
+        let previous = popup.borrow_mut().take().map(|(p, _)| p);
         if let Some(previous) = previous {
             replacing.set(true);
             previous.dismiss(DismissReason::Commit);
@@ -187,7 +204,7 @@ pub fn open_account(cx: Scope, store: Store, ctx: &UiCtx, anchor: Rect) {
         if opened.is_none() {
             closed.set(true);
         }
-        *popup.borrow_mut() = opened;
+        *popup.borrow_mut() = opened.map(|p| (p, context.overlays.top_z()));
     });
 }
 

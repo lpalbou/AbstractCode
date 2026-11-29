@@ -137,8 +137,16 @@ impl AccountIdentity {
         identity
     }
 
-    /// Take the gateway's `/me` answer, keeping the sign-in's account.
+    /// Take the gateway's `/me` answer, keeping the sign-in's account. A
+    /// failed check never erases an account the gateway already
+    /// confirmed: it keeps the name and only records the failure.
     pub fn apply_answer(&mut self, answer: Result<&Value, String>) {
+        if let Err(error) = &answer {
+            if self.copyable_user_id().is_some() {
+                self.error = error.clone();
+                return;
+            }
+        }
         let signed_in_as = std::mem::take(&mut self.signed_in_as);
         *self = match answer {
             Ok(v) => {
@@ -161,7 +169,8 @@ impl AccountIdentity {
     }
 
     /// The name the bar and the menu show: `/me`'s answer once it came,
-    /// the sign-in's account until then, `None` when neither names one.
+    /// the sign-in's account until then, `None` when neither names one
+    /// (`Failed` = never confirmed in this session).
     pub fn name(&self) -> Option<&str> {
         let name = match self.answer {
             IdentityAnswer::Pending => &self.signed_in_as,
@@ -1674,15 +1683,33 @@ mod tests {
         known.apply_answer(Ok(&serde_json::json!({"principal": {"user_id": "admin"}})));
         assert_eq!(known.menu_line(), "Signed in as admin");
         assert_eq!(known.copyable_user_id(), Some("admin"));
-        // A later failed answer: unavailable, in the bar and the menu alike.
+        // A later failed check never erases what the gateway confirmed:
+        // the name stays, and the failure is said on its own row.
         known.apply_answer(Err("connection refused".into()));
-        assert_eq!(known.name(), None);
-        assert_eq!(known.menu_line(), "Identity unavailable");
-        assert_eq!(known.copyable_user_id(), None);
+        assert_eq!(known.name(), Some("admin"));
+        assert_eq!(known.menu_line(), "Signed in as admin");
+        assert_eq!(known.copyable_user_id(), Some("admin"));
+        assert_eq!(known.error, "connection refused");
+        // The next answer names someone else (signed in as another
+        // account elsewhere): the new name, and the failure is gone.
+        known.apply_answer(Ok(
+            &serde_json::json!({"principal": {"user_id": "laurent"}}),
+        ));
+        assert_eq!(known.name(), Some("laurent"));
+        assert_eq!(known.menu_line(), "Signed in as laurent");
+        assert_eq!(known.copyable_user_id(), Some("laurent"));
+        assert!(known.error.is_empty());
         assert_eq!(known.signed_in_as, "admin");
+        // Never confirmed in this session, and the check failed.
+        let mut never = AccountIdentity::from_sign_in(&local);
+        never.apply_answer(Err("connection refused".into()));
+        assert_eq!(never.name(), None);
+        assert_eq!(never.menu_line(), "Identity unavailable");
+        assert_eq!(never.copyable_user_id(), None);
         // An answer that names no one.
-        known.apply_answer(Ok(&serde_json::json!({"principal": {}})));
-        assert_eq!(known.menu_line(), "Identity unavailable");
+        let mut nobody = AccountIdentity::from_sign_in(&local);
+        nobody.apply_answer(Ok(&serde_json::json!({"principal": {}})));
+        assert_eq!(nobody.menu_line(), "Identity unavailable");
     }
 
     /// The queue's contract in one place: only a turn that FINISHED lets the

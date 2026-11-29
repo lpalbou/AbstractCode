@@ -14645,3 +14645,52 @@ fn closed_account_menu_does_not_reopen_on_the_me_answer() {
     );
     assert!(!screen.contains("Copy user id"), "{screen}");
 }
+
+/// A confirmed account survives a failed re-check: the bar and the first
+/// line keep the name; the failure is its own row.
+#[test]
+fn a_failed_recheck_keeps_the_confirmed_account() {
+    let mut h = signed_in_harness("admin");
+    answer_me(
+        &mut h,
+        Ok(serde_json::json!({"principal": {"user_id": "admin"}})),
+    );
+    open_account_menu(&mut h);
+    let menu = answer_me(&mut h, Err("connection refused".into()));
+    assert!(
+        menu.contains("Signed in as admin")
+            && menu.contains("connection refused")
+            && !menu.contains("Identity unavailable"),
+        "{menu}"
+    );
+    assert!(header_of(&menu).contains("◎ admin"), "{menu}");
+    assert!(copy_user_id_enabled(&h));
+}
+
+/// A dialog that opened over the account menu while `/me` was pending
+/// stays on top: the menu is not reopened above it.
+#[test]
+fn account_menu_never_comes_back_above_a_dialog() {
+    let mut h = signed_in_harness("");
+    let menu = open_account_menu(&mut h);
+    assert!(
+        menu.contains("Checking who you are signed in as…"),
+        "{menu}"
+    );
+    let cx = h.cx;
+    h.ctx.open_modal(cx, Size::new(40, 8), |mcx| {
+        MarkdownView::new("**A dialog**").view(mcx)
+    });
+    h.turn();
+    assert_eq!(h.ctx.overlays.top_z(), abstracttui::app::MODAL_Z);
+    let screen = answer_me(
+        &mut h,
+        Ok(serde_json::json!({"principal": {"user_id": "laurent"}})),
+    );
+    assert_eq!(
+        h.ctx.overlays.top_z(),
+        abstracttui::app::MODAL_Z,
+        "the dialog is still the top-most overlay:\n{screen}"
+    );
+    assert!(screen.contains("A dialog"), "{screen}");
+}
