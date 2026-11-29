@@ -19,7 +19,7 @@ pub mod sse;
 pub mod workspaces;
 
 use std::io::Read;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -54,6 +54,10 @@ pub enum GwErrorKind {
     /// Other transport trouble: reset mid-read, truncated body, garbage
     /// JSON — the gateway (or a middlebox) SPOKE, then broke.
     Transport,
+    /// Nothing was sent: the sign-in is this computer's gateway's, and what
+    /// answers at its address did not prove it holds it ([`LocalGate`]).
+    /// Carries status 401 so every lane reads it as "not signed in".
+    LocalUnproven,
 }
 
 #[derive(Debug, Clone)]
@@ -108,6 +112,8 @@ impl GwError {
     /// already arrived, so this is never connect-level evidence on its
     /// own — except the io layer itself naming an unreachable peer).
     pub fn from_io_read(message: String, e: &std::io::Error) -> GwError {
+        // A body that broke mid-read is a lost connection (LocalGate).
+        connection_lost();
         match e.kind() {
             // macOS/Linux socket read timeouts surface as WouldBlock
             // (EAGAIN); ureq normalizes some paths to TimedOut. Both are
@@ -147,6 +153,7 @@ impl GwError {
     /// the gateway's own artifact endpoint from "its own" prior message.
     pub fn compact_reason(&self) -> String {
         match (self.status, self.kind) {
+            (_, GwErrorKind::LocalUnproven) => LOCAL_UNPROVEN_REASON.into(),
             (Some(code), _) => format!("HTTP {code}"),
             (None, GwErrorKind::Unreachable) => "gateway unreachable".into(),
             (None, GwErrorKind::Timeout) => "request timed out".into(),
@@ -159,6 +166,7 @@ impl GwError {
 impl std::fmt::Display for GwError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match (self.status, self.kind) {
+            (_, GwErrorKind::LocalUnproven) => write!(f, "{}", self.message),
             (Some(code), _) => write!(f, "gateway HTTP {code}: {}", self.message),
             (None, GwErrorKind::Unreachable) => {
                 write!(f, "gateway unreachable: {}", self.message)
@@ -180,6 +188,20 @@ pub type GwResult<T> = Result<T, GwError>;
 
 pub(crate) fn err_from_ureq(label: &str, e: ureq::Error) -> GwError {
     match e {
+        // The gate refused to send a request carrying this computer's
+        // gateway token (`RefuseRedirects`): its words, its own kind.
+        ureq::Error::Status(code, resp) if resp.status_text() == LOCAL_UNPROVEN_STATUS => {
+            let body = resp.into_string().unwrap_or_default();
+            let message = serde_json::from_str::<Value>(&body)
+                .ok()
+                .and_then(|v| v.get("detail").and_then(Value::as_str).map(str::to_string))
+                .unwrap_or_else(|| LOCAL_UNPROVEN_REASON.to_string());
+            GwError {
+                status: Some(code),
+                kind: GwErrorKind::LocalUnproven,
+                message,
+            }
+        }
         ureq::Error::Status(code, resp) => {
             let body = resp.into_string().unwrap_or_default();
             let detail = serde_json::from_str::<Value>(&body)
@@ -301,16 +323,325 @@ pub(crate) fn read_body_capped_for_tests(resp: ureq::Response, path: &str) -> Gw
     read_body_capped(resp, path, MAX_JSON_BODY_BYTES)
 }
 
+/// Every HTTP agent this client builds. Redirects are NOT followed: ureq
+/// would replay this client's session headers (it strips only
+/// `Authorization` and `Cookie`) and its request to wherever a `Location`
+/// points. A 3xx answer becomes a refusal in plain words instead
+/// ([`RefuseRedirects`]), so nothing is ever sent to a second host.
+pub(crate) fn agent_builder() -> ureq::AgentBuilder {
+    ureq::AgentBuilder::new()
+        .redirects(0)
+        .middleware(RefuseRedirects)
+}
+
+/// The hook on every agent: it refuses to send a request the local gate
+/// stopped ([`LocalGate`]), counts every transport failure and every
+/// redirect as a lost connection, and turns a 3xx answer into an error
+/// whose `detail` says what happened.
+struct RefuseRedirects;
+
+/// The marker [`LocalGate::admit`] sets on a request it will not let carry
+/// this computer's gateway token. It never reaches the network: the hook
+/// answers the request itself.
+const LOCAL_UNPROVEN_MARKER: &str = "x-abstractcode-local-unproven";
+/// The status text of that local answer (how `err_from_ureq` knows it).
+const LOCAL_UNPROVEN_STATUS: &str = "Local sign-in not proven";
+/// What the app and `doctor` say about it.
+pub const LOCAL_UNPROVEN_REASON: &str =
+    "this computer's gateway did not prove it holds the sign-in";
+
+impl ureq::Middleware for RefuseRedirects {
+    fn handle(
+        &self,
+        request: ureq::Request,
+        next: ureq::MiddlewareNext,
+    ) -> Result<ureq::Response, ureq::Error> {
+        if let Some(why) = request.header(LOCAL_UNPROVEN_MARKER) {
+            let body = json!({ "detail": why }).to_string();
+            let refusal = ureq::Response::new(401, LOCAL_UNPROVEN_STATUS, &body)?;
+            return Err(ureq::Error::Status(401, refusal));
+        }
+        let resp = match next.handle(request) {
+            Ok(r) => r,
+            Err(e @ ureq::Error::Transport(_)) => {
+                connection_lost();
+                return Err(e);
+            }
+            Err(e) => return Err(e),
+        };
+        let status = resp.status();
+        if !(300..400).contains(&status) {
+            return Ok(resp);
+        }
+        connection_lost();
+        let message = redirect_refusal(resp.get_url(), resp.header("location"));
+        let body = json!({ "detail": message }).to_string();
+        let refusal = ureq::Response::new(status, "Redirect not followed", &body)?;
+        Err(ureq::Error::Status(status, refusal))
+    }
+}
+
+/// `scheme://host[:port]` of a URL, read structurally (up to the first
+/// `/`, `?` or `#` after the scheme).
+fn origin_of(url: &str) -> &str {
+    let after = url.find("://").map(|i| i + 3).unwrap_or(0);
+    let end = url[after..]
+        .find(['/', '?', '#'])
+        .map(|i| after + i)
+        .unwrap_or(url.len());
+    &url[..end]
+}
+
+/// The plain-words refusal of a redirect from `request_url` to `location`.
+pub(crate) fn redirect_refusal(request_url: &str, location: Option<&str>) -> String {
+    let from = origin_of(request_url);
+    let to = match location.map(str::trim).filter(|l| !l.is_empty()) {
+        Some(l) if l.contains("://") => {
+            let o = origin_of(l);
+            o[o.find("://").map(|i| i + 3).unwrap_or(0)..].to_string()
+        }
+        Some(_) => "another address on the same host".to_string(),
+        None => "an address it did not name".to_string(),
+    };
+    format!(
+        "the gateway at {from} answered with a redirect to {to}; AbstractCode does not follow it — use the address the gateway is really at"
+    )
+}
+
+/// Lost connections seen by this process: bumped on every transport
+/// failure, every redirect, every body or stream that broke or ended
+/// ([`connection_lost`]). A [`LocalGate`] proven at an older count proves
+/// again before its token is sent.
+static CONNECTION_EPOCH: AtomicU64 = AtomicU64::new(0);
+
+/// Record a lost connection (see [`CONNECTION_EPOCH`]).
+pub(crate) fn connection_lost() {
+    CONNECTION_EPOCH.fetch_add(1, Ordering::SeqCst);
+}
+
+fn connection_epoch() -> u64 {
+    CONNECTION_EPOCH.load(Ordering::SeqCst)
+}
+
+/// This computer's gateway sign-in, sent only while what answers at its
+/// address has PROVEN it holds it (`local_gateway::prove_holder`). The
+/// proof is valid until the next lost connection: a gateway that went away
+/// (a self-update, a restart) may come back as something else on the same
+/// port, so the next request that would carry the token proves again
+/// first. One proof at launch, one per lost connection, none on the normal
+/// path; while the proof fails, every request that would carry the token
+/// proves again (so the app carries on by itself once the gateway is back)
+/// and none is sent.
+pub struct LocalGate {
+    url: String,
+    local: crate::local_gateway::LocalCredential,
+    /// The connection count at which the holder last proved itself.
+    proven_at: std::sync::Mutex<Option<u64>>,
+}
+
+impl LocalGate {
+    /// A gate that proves on its first use.
+    pub fn new(url: &str, local: crate::local_gateway::LocalCredential) -> LocalGate {
+        LocalGate {
+            url: url.trim().trim_end_matches('/').to_string(),
+            local,
+            proven_at: std::sync::Mutex::new(None),
+        }
+    }
+
+    /// A gate whose holder proved itself at connection count `epoch`
+    /// (the launch's resolution, `config`).
+    pub(crate) fn proven_at(
+        url: &str,
+        local: crate::local_gateway::LocalCredential,
+        epoch: u64,
+    ) -> LocalGate {
+        let gate = LocalGate::new(url, local);
+        *gate.proven_at.lock().unwrap_or_else(|p| p.into_inner()) = Some(epoch);
+        gate
+    }
+
+    /// The token, for tests that read a resolution as text.
+    pub fn token(&self) -> &str {
+        &self.local.token
+    }
+
+    /// Let `req` carry the token when the holder is proven at the current
+    /// connection count (proving again first when it is not). A gateway that
+    /// is not running gets the request without the token (it fails to
+    /// connect, as without a sign-in); a holder that fails the proof gets
+    /// nothing: the request is marked and the hook answers it locally.
+    fn admit(&self, req: ureq::Request) -> ureq::Request {
+        let mut proven = self.proven_at.lock().unwrap_or_else(|p| p.into_inner());
+        let now = connection_epoch();
+        if *proven != Some(now) {
+            match crate::local_gateway::prove_holder(&self.url, &self.local) {
+                Ok(()) => *proven = Some(now),
+                Err(crate::local_gateway::ProofFailure::NotRunning(_)) => {
+                    *proven = None;
+                    return req;
+                }
+                Err(failure) => {
+                    *proven = None;
+                    let why: String = failure
+                        .to_string()
+                        .chars()
+                        .map(|c| if c.is_control() { ' ' } else { c })
+                        .collect();
+                    return req.set(LOCAL_UNPROVEN_MARKER, &why);
+                }
+            }
+        }
+        req.set("Authorization", &format!("Bearer {}", self.local.token))
+    }
+}
+
+/// The current connection count (the launch's proof records it).
+pub(crate) fn current_connection_epoch() -> u64 {
+    connection_epoch()
+}
+
+/// The header a gateway session is presented in (the gateway's default
+/// name, `security/sessions.py` `gateway_session_header_name`).
+pub const SESSION_HEADER: &str = "x-abstractgateway-session";
+/// The header that carries a session's CSRF token; the gateway requires it
+/// on every write made with a session (`gateway_security.py`, the
+/// `csrf_required` refusal).
+pub const CSRF_HEADER: &str = "x-abstractgateway-csrf";
+
+/// What this client presents to the gateway on every request.
+#[derive(Clone)]
+pub enum Credential {
+    /// A gateway token: `Authorization: Bearer <token>`.
+    Bearer(String),
+    /// A gateway session from `abstractcode login --account` (a password
+    /// sign-in): the session in [`SESSION_HEADER`] and its CSRF token in
+    /// [`CSRF_HEADER`]. Never an `Authorization` header: the gateway does
+    /// not accept a session as a Bearer token.
+    Session { session: String, csrf: String },
+    /// This computer's gateway sign-in: a Bearer token sent only through
+    /// its [`LocalGate`].
+    Local(Arc<LocalGate>),
+}
+
+impl PartialEq for Credential {
+    fn eq(&self, other: &Credential) -> bool {
+        match (self, other) {
+            (Credential::Bearer(a), Credential::Bearer(b)) => a == b,
+            (
+                Credential::Session {
+                    session: a,
+                    csrf: c,
+                },
+                Credential::Session {
+                    session: b,
+                    csrf: d,
+                },
+            ) => a == b && c == d,
+            (Credential::Local(a), Credential::Local(b)) => Arc::ptr_eq(a, b),
+            _ => false,
+        }
+    }
+}
+
+impl Eq for Credential {}
+
+impl std::fmt::Debug for Credential {
+    // A credential is never printed, not even in a test failure.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Credential::Bearer(_) => f.write_str("Bearer(<redacted>)"),
+            Credential::Session { .. } => f.write_str("Session(<redacted>)"),
+            Credential::Local(_) => f.write_str("Local(<redacted>)"),
+        }
+    }
+}
+
+impl Credential {
+    /// Present this credential on `req`. A session sends its CSRF token on
+    /// every request, reads included: the gateway checks it on writes only,
+    /// and one rule for every request means no lane (uploads, streams, the
+    /// entity and automation clients) can forget it on a write.
+    pub fn apply(&self, req: ureq::Request) -> ureq::Request {
+        match self {
+            Credential::Bearer(t) => req.set("Authorization", &format!("Bearer {t}")),
+            Credential::Session { session, csrf } => {
+                req.set(SESSION_HEADER, session).set(CSRF_HEADER, csrf)
+            }
+            // The one place this computer's gateway token is put on a
+            // request: every lane authorises through here.
+            Credential::Local(gate) => gate.admit(req),
+        }
+    }
+
+    /// The token of a Bearer credential.
+    pub fn bearer(&self) -> Option<&str> {
+        match self {
+            Credential::Bearer(t) => Some(t),
+            Credential::Session { .. } | Credential::Local(_) => None,
+        }
+    }
+}
+
+/// Present `credential` (when there is one) on `req`.
+pub(crate) fn authorize(req: ureq::Request, credential: &Option<Credential>) -> ureq::Request {
+    match credential {
+        Some(c) => c.apply(req),
+        None => req,
+    }
+}
+
+/// What the gateway hands over for a password sign-in
+/// (`POST /session/login`): the session and its CSRF token (both as
+/// cookies, the gateway's only way to hand them over), the account it
+/// signed in, and when the session ends.
+#[derive(Clone)]
+pub struct SessionGrant {
+    pub session: String,
+    pub csrf: String,
+    pub user_id: String,
+    pub expires_at: Option<String>,
+}
+
+/// The gateway's default cookie names for the session and its CSRF token
+/// (`security/sessions.py` `gateway_session_cookie_name` /
+/// `gateway_csrf_cookie_name`).
+const SESSION_COOKIE: &str = "abstractgateway_session";
+const CSRF_COOKIE: &str = "abstractgateway_csrf";
+
+/// The value of the cookie `name` among `Set-Cookie` header values
+/// (`name=value; attributes…`).
+fn set_cookie_value(set_cookies: &[&str], name: &str) -> Option<String> {
+    set_cookies.iter().find_map(|line| {
+        let first = line.split(';').next()?.trim();
+        let (k, v) = first.split_once('=')?;
+        (k.trim() == name)
+            .then(|| v.trim().trim_matches('"').to_string())
+            .filter(|v| !v.is_empty())
+    })
+}
+
 #[derive(Clone)]
 pub struct GatewayClient {
     base_url: String,
-    token: Option<String>,
+    credential: Option<Credential>,
     agent: ureq::Agent,
     stream_agent: ureq::Agent,
 }
 
 impl GatewayClient {
+    /// A client presenting `token` (a gateway token) when given.
     pub fn new(base_url: &str, token: Option<&str>) -> GatewayClient {
+        GatewayClient::with_credential(
+            base_url,
+            token
+                .filter(|t| !t.is_empty())
+                .map(|t| Credential::Bearer(t.to_string())),
+        )
+    }
+
+    /// A client presenting `credential` (a token or a session).
+    pub fn with_credential(base_url: &str, credential: Option<Credential>) -> GatewayClient {
         // `#[WARNING:TIMEOUT]` REST control-plane agent (ADR-0027 §4).
         // These bound SHORT request/response JSON calls only — catalog reads,
         // run start, ledger pages, wait resolutions — never a model call and
@@ -318,7 +649,7 @@ impl GatewayClient {
         // 60s read here is a transport fault, not a slow agent: run duration
         // is unaffected, because the run lives durably on the gateway and the
         // next poll picks it back up.
-        let agent = ureq::AgentBuilder::new()
+        let agent = agent_builder()
             .timeout_connect(Duration::from_secs(5))
             .timeout_read(Duration::from_secs(60))
             .timeout_write(Duration::from_secs(30))
@@ -330,13 +661,13 @@ impl GatewayClient {
         // its cursor (`runner.rs:2566`) — an agent thinking for an hour keeps
         // its run; only the socket is replaced. Must stay above the gateway's
         // heartbeat interval, or every quiet stretch costs a reconnect.
-        let stream_agent = ureq::AgentBuilder::new()
+        let stream_agent = agent_builder()
             .timeout_connect(Duration::from_secs(5))
             .timeout_read(Duration::from_secs(75))
             .build();
         GatewayClient {
             base_url: base_url.trim_end_matches('/').to_string(),
-            token: token.map(str::to_string).filter(|t| !t.is_empty()),
+            credential,
             agent,
             stream_agent,
         }
@@ -352,15 +683,83 @@ impl GatewayClient {
 
     /// Connection identity for sibling clients (the entity lane builds its
     /// own agents with different timeouts over the same connection).
-    pub(crate) fn connection(&self) -> (String, Option<String>) {
-        (self.base_url.clone(), self.token.clone())
+    pub(crate) fn connection(&self) -> (String, Option<Credential>) {
+        (self.base_url.clone(), self.credential.clone())
+    }
+
+    /// This client signs in with a session (`abstractcode login
+    /// --account`), which a sign-out must also end on the gateway.
+    pub fn uses_session(&self) -> bool {
+        matches!(self.credential, Some(Credential::Session { .. }))
     }
 
     fn with_auth(&self, req: ureq::Request) -> ureq::Request {
-        match &self.token {
-            Some(t) => req.set("Authorization", &format!("Bearer {t}")),
-            None => req,
-        }
+        authorize(req, &self.credential)
+    }
+
+    /// Sign in with an account and a password (`POST /session/login`,
+    /// "remember me"), sending no credential. The gateway hands the session
+    /// over as cookies only; the answer's JSON names the account and the
+    /// session's end.
+    pub fn session_login(&self, account: &str, password: &str) -> GwResult<SessionGrant> {
+        let path = "/session/login";
+        let resp = self
+            .agent
+            .post(&self.url(path))
+            .set("Accept", "application/json")
+            .set("Content-Type", "application/json")
+            .send_string(
+                &json!({"user_id": account, "password": password, "remember": true}).to_string(),
+            )
+            .map_err(|e| match e {
+                // The sign-in routes refuse with `{"detail": {"reason_code",
+                // "message"}}`: the gateway's own sentence is what is said.
+                ureq::Error::Status(code, resp) => {
+                    let body = resp.into_string().unwrap_or_default();
+                    let v = serde_json::from_str::<Value>(&body).unwrap_or(Value::Null);
+                    let message = v
+                        .pointer("/detail/message")
+                        .and_then(Value::as_str)
+                        .or_else(|| v.get("detail").and_then(Value::as_str))
+                        .map(str::to_string)
+                        .unwrap_or_else(|| format!("HTTP {code}"));
+                    GwError::http(code, message)
+                }
+                other => err_from_ureq(path, other),
+            })?;
+        let cookies: Vec<&str> = resp.all("set-cookie");
+        let session = set_cookie_value(&cookies, SESSION_COOKIE);
+        let csrf = set_cookie_value(&cookies, CSRF_COOKIE);
+        let body = read_body_capped(resp, path, MAX_JSON_BODY_BYTES)?;
+        let v: Value = serde_json::from_str(&body)
+            .map_err(|e| GwError::transport(format!("{path}: invalid JSON: {e}")))?;
+        let (Some(session), Some(csrf)) = (session, csrf) else {
+            return Err(GwError::transport(format!(
+                "{path}: the gateway signed in but handed over no session (no `{SESSION_COOKIE}` / `{CSRF_COOKIE}` cookie)"
+            )));
+        };
+        let user_id = v
+            .pointer("/principal/user_id")
+            .and_then(Value::as_str)
+            .unwrap_or(account)
+            .to_string();
+        let expires_at = v
+            .pointer("/session/expires_at")
+            .and_then(Value::as_str)
+            .map(str::to_string);
+        Ok(SessionGrant {
+            session,
+            csrf,
+            user_id,
+            expires_at,
+        })
+    }
+
+    /// End this client's session on the gateway (`POST /session/logout`).
+    /// `Ok(false)`: the gateway no longer had it.
+    pub fn session_logout(&self) -> GwResult<bool> {
+        let v = self.post_json("/session/logout", &json!({}))?;
+        Ok(v.get("deleted").and_then(Value::as_bool).unwrap_or(false))
     }
 
     fn get_json(&self, path: &str) -> GwResult<Value> {
@@ -803,7 +1202,7 @@ impl GatewayClient {
         // A throwaway agent owns an empty pool, so this cannot reuse the
         // socket the first attempt just broke. Same timeouts as the
         // control-plane agent (ADR-0027 §4).
-        let agent = ureq::AgentBuilder::new()
+        let agent = agent_builder()
             .timeout_connect(Duration::from_secs(5))
             .timeout_read(Duration::from_secs(60))
             .timeout_write(Duration::from_secs(30))
@@ -1042,7 +1441,11 @@ impl GatewayClient {
                 return Ok(false);
             }
             let n = match reader.read(&mut buf) {
-                Ok(0) => return Ok(false), // server closed without done
+                Ok(0) => {
+                    // Server closed without done: a lost connection too.
+                    connection_lost();
+                    return Ok(false);
+                }
                 Ok(n) => n,
                 Err(e) => {
                     let kind = e.kind();

@@ -185,9 +185,14 @@ fn confirm_disconnect(cx: Scope, store: Store, ctx: &UiCtx) {
     ctx.open_blocking_modal(cx, Size::new(64, 12), move |mcx| {
         let stay = context.clone();
         Element::new().style(LayoutStyle::column().gap(1)).shortcut(KeyChord::plain(Key::Escape),move |_| escape.close_modal())
-            .child(MarkdownView::new("**Disconnect this terminal?**\n\nClear the saved sign-in and close this client. Runs already on the Gateway continue. Credentials supplied through your shell can still apply on the next launch.").view(mcx))
+            .child(MarkdownView::new("**Disconnect this terminal?**\n\nClear the saved sign-in (and end its session on the Gateway) and close this client. Runs already on the Gateway continue. On the Gateway's own computer, the next launch signs in through this computer's gateway; a token supplied through your shell can still apply.").view(mcx))
             .child(Button::new("Stay connected").on_click(move || stay.close_modal()).view(mcx))
             .child(Button::new("Disconnect and exit").on_click(move || {
+                if context.client.uses_session() {
+                    // Best effort: a session the gateway cannot end now ends
+                    // on its own when its time is up.
+                    let _ = context.client.session_logout();
+                }
                 match crate::config::write_login(None,None) {
                     Ok(_) => {context.send(Cmd::StopFollows);context.quitter.quit();},
                     Err(e) => store.notify(format!("Could not clear saved sign-in: {e}")),

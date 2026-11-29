@@ -20,19 +20,38 @@ From install to your first gateway-hosted agent run.
 cargo install abstractcode
 ```
 
-## Connect once
+## Connect
+
+On the gateway's own computer, under the gateway's account, there is nothing
+to do: `abstractcode` is signed in by that gateway. The gateway keeps a
+credential for it in its data folder (`auth/local-terminal.json`, readable by
+its account only, accepted from this computer only), found through the local
+gateway pointer `~/.abstractframework/gateway.json`. It acts as the account
+the gateway names (the built-in admin on a new install).
+
+To use another account, or a gateway on another computer, sign in once:
 
 ```sh
-abstractcode login --gateway-url http://127.0.0.1:8080 --token <your-token>
+abstractcode login --account <name>          # the account as typed in the console's sign-in form
+abstractcode login --gateway-url https://gw.example.com --token <your-token>
 ```
 
-`login` takes the URL and token from flags or environment (it never prompts),
-verifies them against `GET /api/gateway/ping`, and only then saves them to
-`~/.abstractcode/gateway.json` (mode 0600 on unix).
+`--account` asks the password without showing it (`--password <value>` for a
+script) and saves the gateway's session, which lasts as long as the gateway
+says (30 days by default) and ends when the account's password or token
+changes. `--token` takes the token from the flag or the environment (it never
+prompts). Both are verified against the gateway, and only then saved to
+`~/.abstractcode/gateway.json` (mode 0600 on unix). `abstractcode logout`
+removes the saved sign-in and ends its session on the gateway it was saved
+for; on the gateway's computer the gateway's own sign-in then applies again.
+This computer's gateway proves it holds its sign-in before AbstractCode sends
+it (at launch and after any lost connection), and AbstractCode never follows a
+redirect to another address.
 A URL in the environment (`ABSTRACTCODE_GATEWAY_URL`, or the
 `ABSTRACTGATEWAY_*` equivalent) overrides the stored URL when set. For the
 token: `--token`, then `ABSTRACTCODE_GATEWAY_TOKEN` (a token handed to this
-launch, as the gateway's "Open in Terminal" does), then the store, then
+launch, as the gateway's "Open in Terminal" does), then the store, then this
+computer's gateway (for the pointer's address only), then
 `ABSTRACTGATEWAY_AUTH_TOKEN` / `ABSTRACTFLOW_GATEWAY_AUTH_TOKEN` (a token
 variable left in the shell), so a forgotten export never overrides the store.
 The stored token goes only to the gateway it was saved for: the stored URL,
@@ -50,8 +69,9 @@ abstractcode doctor
 # Result: HEALTHY
 ```
 
-`doctor` prints WHICH source provided the URL and token (flag, env, or the
-login store) — the antidote to a stale export silently pointing you at the
+`doctor` prints WHICH source provided the URL and token (flag, env, the
+login store, or this computer's gateway, and why the gateway's was not used
+when it was not) — the antidote to a stale export silently pointing you at the
 wrong gateway.
 
 ## First run

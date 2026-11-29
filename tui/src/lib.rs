@@ -37,7 +37,9 @@ pub mod gateway;
 pub mod gateway_pointer;
 pub mod identity;
 pub mod live;
+pub mod local_gateway;
 pub mod mention;
+pub mod password_prompt;
 pub mod paths;
 pub mod preview;
 pub mod project_context;
@@ -98,6 +100,7 @@ pub fn run_cli(argv: &[String]) -> i32 {
     }
     match args.subcommand.as_deref() {
         Some("login") => cli::login(&args),
+        Some("logout") => cli::logout(&args),
         Some("doctor") => cli::doctor(&args),
         Some("exec") => exec::run(&args),
         _ => run_tui(&args),
@@ -159,6 +162,7 @@ pub(crate) fn signin_preflight_verdict(
         &conn.token_source,
         conn.url_to_save.as_deref(),
         workspace_files::is_loopback_url(&conn.base_url),
+        conn.local_note.as_deref(),
         &config::login_store_path().display().to_string(),
     ))
 }
@@ -168,7 +172,7 @@ pub(crate) fn signin_preflight_verdict(
 /// sign in, printed where it stays readable (a phone over SSH included),
 /// instead of an app that says "no workflow yet" and retries a 401.
 fn signin_preflight(conn: &config::Connection) -> Option<String> {
-    let client = gateway::GatewayClient::new(&conn.base_url, conn.token.as_deref());
+    let client = gateway::GatewayClient::with_credential(&conn.base_url, conn.credential.clone());
     let (tx, rx) = mpsc::channel();
     std::thread::spawn(move || {
         let _ = tx.send(client.ping());
@@ -181,7 +185,7 @@ fn signin_preflight(conn: &config::Connection) -> Option<String> {
 /// — the same listing, and the same order, as the `/sessions` board (one
 /// session pool for every client).
 fn newest_gateway_session(conn: &config::Connection) -> Result<String, String> {
-    let client = gateway::GatewayClient::new(&conn.base_url, conn.token.as_deref());
+    let client = gateway::GatewayClient::with_credential(&conn.base_url, conn.credential.clone());
     let page = client.list_recent_runs(20).map_err(|e| {
         format!(
             "the gateway's sessions could not be read ({})",
@@ -328,7 +332,7 @@ fn run_tui(args: &cli::Args) -> i32 {
     let prefs_max_iterations = prefs.max_iterations;
     let args_replay_turns = args.replay_turns;
 
-    let client = gateway::GatewayClient::new(&conn.base_url, conn.token.as_deref());
+    let client = gateway::GatewayClient::with_credential(&conn.base_url, conn.credential.clone());
     let attach_session = session_id.clone();
 
     let mut app = App::new(Size::new(120, 36));
@@ -606,8 +610,9 @@ mod tests {
     fn conn(url: &str) -> crate::config::Connection {
         crate::config::Connection {
             base_url: url.to_string(),
-            token: None,
+            credential: None,
             token_source: crate::config::TokenSource::None,
+            local_note: None,
             warning: None,
             url_to_save: None,
         }

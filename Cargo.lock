@@ -14,8 +14,10 @@ version = "0.15.0"
 dependencies = [
  "abstracttui",
  "libc",
+ "ring",
  "serde_json",
  "ureq",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

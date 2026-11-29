@@ -2,14 +2,17 @@
 //! exact way to sign in.
 //!
 //! A gateway that answers 401 or 403 is REACHABLE, but it does not accept
-//! this client's credential (none was sent, or the one sent was refused or
-//! has expired — a terminal sign-in handed over by the gateway lives in the
-//! gateway's memory and dies when the gateway restarts). Every authenticated
-//! lane then fails the same way: the workflow catalog, the session history,
-//! tools. Presented lane by lane, that read as "no workflow yet" and
-//! "session history not restored — retrying", which is untrue twice: the
-//! gateway may have workflows, and nothing a retry does can sign the client
-//! in. This module words the one true fact and the commands that fix it.
+//! this client's credential (none was sent, the token sent was refused, or
+//! the saved session has ended). Every authenticated lane then fails the
+//! same way: the workflow catalog, the session history, tools. Presented
+//! lane by lane, that read as "no workflow yet" and "session history not
+//! restored — retrying", which is untrue twice: the gateway may have
+//! workflows, and nothing a retry does can sign the client in. This module
+//! words the one true fact and the commands that fix it: `abstractcode
+//! login` (an account and its password, or a token) and `abstractcode
+//! doctor`. On the gateway's own computer a plain launch is signed in by
+//! this computer's gateway (`local_gateway`), so the message appears there
+//! only when that could not be used, and then it says why.
 //!
 //! Two surfaces use it:
 //! - the launch preflight (`lib.rs`): a gateway refusing the credential at
@@ -28,31 +31,35 @@ pub fn refuses_credential(e: &GwError) -> bool {
     matches!(e.status, Some(401) | Some(403))
 }
 
-/// The command that opens AbstractCode signed in on the gateway's own
-/// computer without handling a token: the gateway prints a one-use line
-/// (a launcher holding a single-use code, two minutes) that trades the code
-/// on loopback for a sign-in living in the gateway's memory.
-pub const GATEWAY_SIGNIN_COMMAND: &str = "abstractgateway apps tui-command code";
-
-/// Where the admin token of a local gateway comes from (it prints the
-/// existing token; it rotates nothing).
-pub const ADMIN_TOKEN_COMMAND: &str = "abstractgateway-config bootstrap-admin --print-token";
-
-/// The `abstractcode login` line for this gateway. `url_to_save` is the URL
-/// the user chose (flag, env, or a saved login); a URL found through the
-/// local gateway pointer or the default is left out, so the client keeps
-/// following the pointer (see `config::Resolved::url_to_save`).
-pub fn login_command(url_to_save: Option<&str>) -> String {
-    match url_to_save {
-        Some(url) => format!(
-            "abstractcode login --gateway-url {} --token <value>",
-            url.trim().trim_end_matches('/')
-        ),
-        None => "abstractcode login --token <value>".to_string(),
-    }
+/// `--gateway-url <url> ` when the user chose the URL, else nothing.
+fn url_part(url_to_save: Option<&str>) -> String {
+    url_to_save
+        .map(|u| format!("--gateway-url {} ", u.trim().trim_end_matches('/')))
+        .unwrap_or_default()
 }
 
-/// Which token the gateway refused, in the words every surface prints
+/// The `abstractcode login --token` line for this gateway. `url_to_save` is
+/// the URL the user chose (flag, env, or a saved login); a URL found through
+/// the local gateway pointer or the default is left out, so the client
+/// keeps following the pointer (see `config::Resolved::url_to_save`).
+pub fn login_command(url_to_save: Option<&str>) -> String {
+    format!(
+        "abstractcode login {}--token <value>",
+        url_part(url_to_save)
+    )
+}
+
+/// The `abstractcode login --account` line (the account's password is then
+/// asked): the account named when it is known (an ended session's).
+pub fn account_login_command(url_to_save: Option<&str>, account: Option<&str>) -> String {
+    let who = account.filter(|a| !a.trim().is_empty()).unwrap_or("<name>");
+    format!(
+        "abstractcode login {}--account {who}",
+        url_part(url_to_save)
+    )
+}
+
+/// Which credential the gateway refused, in the words every surface prints
 /// (the launch, `exec`, `doctor`, `login`): naming the variable that
 /// supplied a refused token is a fact; no surface ever tells a person to
 /// set a variable.
@@ -65,50 +72,60 @@ pub fn refused_why(token_source: &TokenSource) -> String {
         TokenSource::Flag | TokenSource::Login(_) => {
             "it refused the token this client sent".to_string()
         }
+        TokenSource::Session { account, .. } => {
+            format!("the sign-in saved for {account} has ended")
+        }
+        TokenSource::Local { path, .. } => format!(
+            "it refused the token of this computer's gateway ({})",
+            path.display()
+        ),
     }
 }
 
 /// The launch preflight's message (stderr, several lines): which gateway,
 /// what it answered, and the exact commands that sign this client in.
-/// `token_source` = where the token sent came from (a refused token from the
-/// environment is named by its variable). `local` = the gateway URL is on
-/// this machine (loopback): then the gateway's own one-use sign-in and its
-/// admin-token command apply.
+/// `token_source` = where the credential sent came from (a refused token
+/// from the environment is named by its variable; an ended session says
+/// so). `local` = the gateway URL is on this machine (loopback): then
+/// `local_note`, why this computer's gateway sign-in was not used, is said.
 pub fn not_signed_in_report(
     base_url: &str,
     status: u16,
     token_source: &TokenSource,
     url_to_save: Option<&str>,
     local: bool,
+    local_note: Option<&str>,
     login_store: &str,
 ) -> String {
     let base = base_url.trim().trim_end_matches('/');
-    let why = refused_why(token_source);
-    let mut out = vec![
-        format!("abstractcode: not signed in to {base} (HTTP {status}: {why})."),
-        String::new(),
-    ];
-    if local {
-        out.push(
-            "On this computer, open AbstractCode signed in without a token (the line it prints works once, within 2 minutes):"
-                .to_string(),
-        );
-        out.push(format!("  {GATEWAY_SIGNIN_COMMAND}"));
-        out.push(String::new());
+    let mut out = Vec::new();
+    let mut account = None;
+    if let TokenSource::Session { account: who, .. } = token_source {
+        // Plain words, not a status code: the session itself ended.
+        account = Some(who.as_str());
         out.push(format!(
-            "Or sign in once for good (the token is checked, then saved to {login_store}, 0600):"
-        ));
-        out.push(format!("  {}", login_command(url_to_save)));
-        out.push(format!(
-            "  (the gateway's admin token: {ADMIN_TOKEN_COMMAND})"
+            "abstractcode: your sign-in to {base} as {who} has ended (a sign-in ends when its time is up, or when the account's password or token changes)."
         ));
     } else {
         out.push(format!(
-            "Sign in once (the token is checked, then saved to {login_store}, 0600):"
+            "abstractcode: not signed in to {base} (HTTP {status}: {}).",
+            refused_why(token_source)
         ));
-        out.push(format!("  {}", login_command(url_to_save)));
-        out.push("  (a token from this gateway's admin)".to_string());
     }
+    if let Some(note) = local_note.filter(|_| local) {
+        out.push(format!(
+            "This computer's gateway sign-in was not used: {note}."
+        ));
+    }
+    out.push(String::new());
+    out.push(format!(
+        "Sign in with your account and password (saved to {login_store}, 0600):"
+    ));
+    out.push(format!("  {}", account_login_command(url_to_save, account)));
+    out.push("Or with a token:".to_string());
+    out.push(format!("  {}", login_command(url_to_save)));
+    out.push("Check the connection:".to_string());
+    out.push("  abstractcode doctor".to_string());
     out.push(String::new());
     if *token_source == TokenSource::Env(HANDED_TOKEN_ENV) {
         // A token handed to this launch wins over the saved sign-in, so a
@@ -129,7 +146,7 @@ pub fn not_signed_in_report(
 /// like every shown failure label (the gateway is in the footer already).
 pub fn signed_out_line(reason: &str) -> String {
     format!(
-        "not signed in to the gateway ({reason}) — quit, then `{GATEWAY_SIGNIN_COMMAND}` on the gateway's computer, or `abstractcode login --token <value>`"
+        "not signed in to the gateway ({reason}) — quit, then `abstractcode login --account <name>` or `abstractcode login --token <value>`"
     )
 }
 
@@ -148,38 +165,55 @@ mod tests {
         assert!(!refuses_credential(&GwError::timeout("slow")));
     }
 
-    #[test]
-    fn local_report_names_the_gateway_the_status_and_both_ways_to_sign_in() {
-        let r = not_signed_in_report(
+    fn report(source: &TokenSource, url_to_save: Option<&str>, local: bool) -> String {
+        not_signed_in_report(
             "http://127.0.0.1:8080/",
             401,
-            &TokenSource::None,
+            source,
+            url_to_save,
+            local,
             None,
-            true,
             "/h/.abstractcode/gateway.json",
-        );
+        )
+    }
+
+    /// The owner's ruling (2026-11-29): the removed gateway command is never
+    /// named; the ways to sign in are `abstractcode login` (an account and
+    /// its password, or a token) and `abstractcode doctor`.
+    #[test]
+    fn the_report_offers_login_and_doctor_and_never_the_removed_gateway_command() {
+        let r = report(&TokenSource::None, None, true);
         assert!(r.starts_with("abstractcode: not signed in to http://127.0.0.1:8080 (HTTP 401: this client has no token for it)."), "{r}");
         assert!(
-            r.contains("\n  abstractgateway apps tui-command code\n"),
+            r.contains("\n  abstractcode login --account <name>\n"),
             "{r}"
         );
         assert!(
             r.contains("\n  abstractcode login --token <value>\n"),
             "{r}"
         );
-        assert!(r.contains(ADMIN_TOKEN_COMMAND), "{r}");
+        assert!(r.contains("\n  abstractcode doctor\n"), "{r}");
         assert!(r.contains("/h/.abstractcode/gateway.json, 0600"), "{r}");
+        for gone in ["tui-command", "abstractgateway apps", "bootstrap-admin"] {
+            assert!(!r.contains(gone), "{gone}: {r}");
+        }
         assert!(!r.contains("no workflow"), "{r}");
+        let l = signed_out_line("HTTP 401");
+        assert!(
+            !l.contains("tui-command") && !l.contains("abstractgateway"),
+            "{l}"
+        );
     }
 
     #[test]
-    fn remote_report_has_no_gateway_machine_commands_and_keeps_a_chosen_url() {
+    fn a_chosen_url_is_kept_in_both_login_lines() {
         let r = not_signed_in_report(
             "https://gw.example.com",
             403,
             &TokenSource::Login("/h/.abstractcode/gateway.json".into()),
             Some("https://gw.example.com/"),
             false,
+            Some("not said for a remote gateway"),
             "/h/.abstractcode/gateway.json",
         );
         assert!(
@@ -187,32 +221,69 @@ mod tests {
             "{r}"
         );
         assert!(
+            r.contains(
+                "  abstractcode login --gateway-url https://gw.example.com --account <name>"
+            ),
+            "{r}"
+        );
+        assert!(
             r.contains("  abstractcode login --gateway-url https://gw.example.com --token <value>"),
             "{r}"
         );
-        assert!(!r.contains(GATEWAY_SIGNIN_COMMAND), "{r}");
-        assert!(!r.contains(ADMIN_TOKEN_COMMAND), "{r}");
+        assert!(!r.contains("not said for a remote gateway"), "{r}");
     }
 
-    /// A refused token that came from the environment is named by its
-    /// variable (a stale export, not the saved sign-in, was refused); the
-    /// two ways to sign in stay.
+    /// On the gateway's own computer the message says why this computer's
+    /// gateway sign-in was not used.
     #[test]
-    fn a_refused_environment_token_names_its_variable() {
+    fn the_local_report_says_which_check_failed() {
         let r = not_signed_in_report(
             "http://127.0.0.1:8080",
             401,
-            &TokenSource::Env("ABSTRACTGATEWAY_AUTH_TOKEN"),
+            &TokenSource::None,
             None,
             true,
+            Some("/d/auth/local-terminal.json: other users can open it (mode 644)"),
             "/h/.abstractcode/gateway.json",
         );
         assert!(
-            r.starts_with("abstractcode: not signed in to http://127.0.0.1:8080 (HTTP 401: the token in the environment variable ABSTRACTGATEWAY_AUTH_TOKEN was refused)."),
+            r.contains("This computer's gateway sign-in was not used: /d/auth/local-terminal.json: other users can open it (mode 644)."),
             "{r}"
         );
+    }
+
+    /// An ended session says so in plain words (no status code) and names
+    /// the account to sign in again with.
+    #[test]
+    fn an_ended_session_says_so_and_names_its_account() {
+        let r = report(
+            &TokenSource::Session {
+                path: "/h/.abstractcode/gateway.json".into(),
+                account: "laurent".into(),
+            },
+            None,
+            true,
+        );
         assert!(
-            r.contains("\n  abstractgateway apps tui-command code\n"),
+            r.starts_with(
+                "abstractcode: your sign-in to http://127.0.0.1:8080 as laurent has ended"
+            ),
+            "{r}"
+        );
+        assert!(!r.contains("HTTP 401"), "{r}");
+        assert!(
+            r.contains("\n  abstractcode login --account laurent\n"),
+            "{r}"
+        );
+    }
+
+    /// A refused token that came from the environment is named by its
+    /// variable (a stale export, not the saved sign-in, was refused).
+    #[test]
+    fn a_refused_environment_token_names_its_variable() {
+        let r = report(&TokenSource::Env("ABSTRACTGATEWAY_AUTH_TOKEN"), None, true);
+        assert!(
+            r.starts_with("abstractcode: not signed in to http://127.0.0.1:8080 (HTTP 401: the token in the environment variable ABSTRACTGATEWAY_AUTH_TOKEN was refused)."),
             "{r}"
         );
         assert!(
@@ -226,26 +297,18 @@ mod tests {
     /// plain relaunch here works; other sources keep the plain last line.
     #[test]
     fn a_refused_handed_token_says_it_wins_over_the_saved_sign_in() {
-        let r = not_signed_in_report(
-            "http://127.0.0.1:8080",
-            401,
-            &TokenSource::Env("ABSTRACTCODE_GATEWAY_TOKEN"),
-            None,
-            true,
-            "/h/.abstractcode/gateway.json",
-        );
+        let r = report(&TokenSource::Env("ABSTRACTCODE_GATEWAY_TOKEN"), None, true);
         assert!(
             r.contains("ABSTRACTCODE_GATEWAY_TOKEN is set in this terminal and wins over the saved sign-in."),
             "{r}"
         );
         assert!(!r.ends_with("\nThen run abstractcode again."), "{r}");
-        assert!(r.contains("  abstractcode login --token <value>"), "{r}");
         for other in [
             TokenSource::Env("ABSTRACTGATEWAY_AUTH_TOKEN"),
             TokenSource::Login("/h/.abstractcode/gateway.json".into()),
             TokenSource::None,
         ] {
-            let r = not_signed_in_report("http://127.0.0.1:8080", 401, &other, None, true, "/h/s");
+            let r = report(&other, None, true);
             assert!(
                 r.ends_with("\nThen run abstractcode again."),
                 "{other:?}: {r}"
@@ -268,6 +331,7 @@ mod tests {
                 &TokenSource::Env(name),
                 None,
                 false,
+                None,
                 "/h/.abstractcode/gateway.json",
             );
             assert!(
@@ -282,6 +346,10 @@ mod tests {
     #[test]
     fn a_pointer_found_url_is_not_pinned_by_the_login_line() {
         assert_eq!(login_command(None), "abstractcode login --token <value>");
+        assert_eq!(
+            account_login_command(None, None),
+            "abstractcode login --account <name>"
+        );
     }
 
     #[test]
@@ -292,7 +360,8 @@ mod tests {
             "{l}"
         );
         assert!(
-            l.contains(GATEWAY_SIGNIN_COMMAND) && l.contains("abstractcode login --token <value>"),
+            l.contains("abstractcode login --account <name>")
+                && l.contains("abstractcode login --token <value>"),
             "{l}"
         );
         assert!(!l.contains("http://") && !l.contains("retrying"), "{l}");

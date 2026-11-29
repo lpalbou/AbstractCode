@@ -47,16 +47,26 @@ const POLL_COGNITION_EVERY: u64 = 4;
 #[derive(Clone)]
 pub struct EntityClient {
     base_url: String,
-    token: Option<String>,
+    credential: Option<super::Credential>,
     slow: ureq::Agent,
     turn: ureq::Agent,
 }
 
 impl EntityClient {
     pub fn new(base_url: &str, token: Option<&str>) -> EntityClient {
+        EntityClient::with_credential(
+            base_url,
+            token
+                .filter(|t| !t.is_empty())
+                .map(|t| super::Credential::Bearer(t.to_string())),
+        )
+    }
+
+    /// An entity client presenting `credential` (a token or a session).
+    pub fn with_credential(base_url: &str, credential: Option<super::Credential>) -> EntityClient {
         // `#[WARNING:TIMEOUT]` entity control-plane agent (ADR-0027 §4) —
         // short metadata calls (list/summon/dismiss), no model call inside.
-        let slow = ureq::AgentBuilder::new()
+        let slow = super::agent_builder()
             .timeout_connect(Duration::from_secs(5))
             .timeout_read(Duration::from_secs(30))
             .timeout_write(Duration::from_secs(30))
@@ -69,22 +79,22 @@ impl EntityClient {
         // socket cut at ten minutes and surfaced as an opaque entity failure,
         // which is the exact "client disconnected" class ADR-0014 was written
         // to end.
-        let turn = ureq::AgentBuilder::new()
+        let turn = super::agent_builder()
             .timeout_connect(Duration::from_secs(5))
             .timeout_read(Duration::from_secs(7200))
             .timeout_write(Duration::from_secs(30))
             .build();
         EntityClient {
             base_url: base_url.trim_end_matches('/').to_string(),
-            token: token.map(str::to_string).filter(|t| !t.is_empty()),
+            credential,
             slow,
             turn,
         }
     }
 
     pub fn from_gateway(client: &GatewayClient) -> EntityClient {
-        let (base_url, token) = client.connection();
-        EntityClient::new(&base_url, token.as_deref())
+        let (base_url, credential) = client.connection();
+        EntityClient::with_credential(&base_url, credential)
     }
 
     fn url(&self, path: &str) -> String {
@@ -92,10 +102,7 @@ impl EntityClient {
     }
 
     fn with_auth(&self, req: ureq::Request) -> ureq::Request {
-        match &self.token {
-            Some(t) => req.set("Authorization", &format!("Bearer {t}")),
-            None => req,
-        }
+        super::authorize(req, &self.credential)
     }
 
     fn get_json(&self, path: &str) -> GwResult<Value> {

@@ -72,18 +72,23 @@ fn a_gateway_refusing_the_credential_ends_the_launch_with_the_way_to_sign_in() {
         )),
         "{stderr}"
     );
-    // Loopback gateway: the gateway's own no-token sign-in comes first.
+    // The removed gateway command is never named (owner ruling
+    // 2026-11-29); the ways in are `login` (account or token) and `doctor`.
+    assert!(!stderr.contains("tui-command"), "{stderr}");
+    // The URL came from the flag, so both login lines keep it.
     assert!(
-        stderr.contains("  abstractgateway apps tui-command code"),
+        stderr.contains(&format!(
+            "  abstractcode login --gateway-url {url} --account <name>"
+        )),
         "{stderr}"
     );
-    // The URL came from the flag, so the login line keeps it.
     assert!(
         stderr.contains(&format!(
             "  abstractcode login --gateway-url {url} --token <value>"
         )),
         "{stderr}"
     );
+    assert!(stderr.contains("  abstractcode doctor"), "{stderr}");
     assert!(
         !stderr.contains("needs an interactive terminal"),
         "{stderr}"
