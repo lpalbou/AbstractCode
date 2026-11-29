@@ -379,9 +379,12 @@ fn run_tui(args: &cli::Args) -> i32 {
     let session_echo_ui = session_echo.clone();
 
     let pointer_warning = conn.warning.clone();
+    // Who the sign-in in use says this is, shown until `/me` answers.
+    let launch_identity = store::AccountIdentity::from_sign_in(&conn.token_source);
     let mount_result = app.mount(move |cx| {
         let store = store::Store::create(cx);
         cx.provide_context(store);
+        store.account.set(launch_identity.clone());
         if let Some(w) = pointer_warning.clone() {
             store.notify(w);
         }

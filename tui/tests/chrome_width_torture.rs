@@ -905,11 +905,11 @@ fn docs_drawer_keeps_its_question_and_never_steers_the_coding_session() {
 fn account_menu_shows_gateway_identity_and_disconnect_requires_confirmation() {
     let mut h = harness_sized(240, 40);
     h.turn();
-    h.store.account.set(abstractcode::store::AccountIdentity {
-        user_id: "admin".into(),
-        tenant_id: "team".into(),
-        error: String::new(),
-    });
+    h.store
+        .account
+        .set(abstractcode::store::AccountIdentity::from_response(
+            &serde_json::json!({"principal": {"user_id": "admin", "tenant_id": "team"}}),
+        ));
     h.turn();
     let menu = click_action(&mut h, ui::chrome::ACT_ACCOUNT);
     for label in [

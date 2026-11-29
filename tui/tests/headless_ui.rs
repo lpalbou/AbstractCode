@@ -14489,3 +14489,159 @@ fn run_mtp_offer_scenario(payload: Value) -> (String, String) {
     });
     (screen, infos)
 }
+
+// ---------------------------------------------------------------------------
+// Account menu identity (the bar and its menu read one identity).
+// ---------------------------------------------------------------------------
+
+/// Click the header's account control (`◎ <name> <orb> ▾`).
+fn open_account_menu(h: &mut Harness) -> String {
+    let screen = h.turn();
+    let header = screen.lines().next().unwrap_or_default().to_string();
+    let col = header
+        .chars()
+        .position(|c| c == '◎')
+        .expect("the header shows the account control");
+    click_cell(h, 0, col + 2);
+    h.turn()
+}
+
+/// Ink of the first cell of `needle` on the modeled screen.
+fn ink_at(h: &Harness, needle: &str) -> abstracttui::prelude::Rgba {
+    let screen = h.term.screen();
+    let size = screen.size();
+    for y in 0..size.h {
+        let row: Vec<char> = (0..size.w)
+            .map(|x| screen.cell(x, y).map(|c| c.ch()).unwrap_or(' '))
+            .collect();
+        let want: Vec<char> = needle.chars().collect();
+        if let Some(col) = row.windows(want.len()).position(|w| w == want.as_slice()) {
+            let cell = screen.cell(col as i32, y).expect("cell in range");
+            return cell.paint.fg.expect("explicit ink");
+        }
+    }
+    panic!("{needle:?} not on the screen");
+}
+
+/// "Copy user id" is drawn like a disabled row ("Gateway: …"), not like an
+/// enabled one ("Companion settings").
+fn copy_user_id_enabled(h: &Harness) -> bool {
+    let copy = ink_at(h, "Copy user id");
+    assert!(
+        copy == ink_at(h, "Gateway: ") || copy == ink_at(h, "Companion settings"),
+        "Copy user id is drawn either disabled or enabled"
+    );
+    copy == ink_at(h, "Companion settings") && copy != ink_at(h, "Gateway: ")
+}
+
+fn header_of(screen: &str) -> String {
+    screen.lines().next().unwrap_or_default().to_string()
+}
+
+fn signed_in_harness(account: &str) -> Harness {
+    let mut h = harness_sized(Size::new(150, 30));
+    let source = if account.is_empty() {
+        abstractcode::config::TokenSource::Login("/scratch/login.json".into())
+    } else {
+        abstractcode::config::TokenSource::Local {
+            path: "/scratch/gateway/auth/local-terminal.json".into(),
+            account: account.into(),
+        }
+    };
+    // What the launch seeds before `/me` answers (lib.rs, run_tui).
+    h.store
+        .account
+        .set(abstractcode::store::AccountIdentity::from_sign_in(&source));
+    h.leave_splash();
+    h
+}
+
+/// The runner's `/me` answer, applied exactly as `load_account` posts it.
+fn answer_me(h: &mut Harness, answer: Result<Value, String>) -> String {
+    h.store
+        .account
+        .update(|a| a.apply_answer(answer.as_ref().map_err(Clone::clone)));
+    h.turn();
+    h.turn()
+}
+
+/// (a) + (d) + (e): opened before `/me` answers with a known account, the
+/// menu says who it is at once; `/me` then enables "Copy user id" in the
+/// open menu; the bar names the same account throughout.
+#[test]
+fn account_menu_names_the_known_account_before_me_answers() {
+    let mut h = signed_in_harness("admin");
+    let menu = open_account_menu(&mut h);
+    assert!(
+        menu.contains("Signed in as admin") && !menu.contains("Identity unavailable"),
+        "{menu}"
+    );
+    assert!(header_of(&menu).contains("◎ admin"), "{menu}");
+    assert!(!copy_user_id_enabled(&h), "no id before /me answers");
+
+    let menu = answer_me(
+        &mut h,
+        Ok(serde_json::json!({"principal": {"user_id": "admin", "tenant_id": "default"}})),
+    );
+    assert!(menu.contains("Signed in as admin"), "{menu}");
+    assert!(header_of(&menu).contains("◎ admin"), "{menu}");
+    assert!(copy_user_id_enabled(&h), "the id arrived:\n{menu}");
+}
+
+/// (b) + (d) + (e): with no known name, a neutral line until `/me` answers,
+/// then the answer, in the open menu and the bar alike.
+#[test]
+fn account_menu_is_neutral_until_me_names_the_account() {
+    let mut h = signed_in_harness("");
+    let menu = open_account_menu(&mut h);
+    assert!(
+        menu.contains("Checking who you are signed in as…")
+            && !menu.contains("Identity unavailable")
+            && !menu.contains("Signed in as"),
+        "{menu}"
+    );
+    assert!(header_of(&menu).contains("◎ Account"), "{menu}");
+    assert!(!copy_user_id_enabled(&h));
+
+    let menu = answer_me(
+        &mut h,
+        Ok(serde_json::json!({"principal": {"user_id": "laurent"}})),
+    );
+    assert!(
+        menu.contains("Signed in as laurent") && !menu.contains("Checking who"),
+        "the open menu follows the answer:\n{menu}"
+    );
+    assert!(header_of(&menu).contains("◎ laurent"), "{menu}");
+    assert!(copy_user_id_enabled(&h));
+}
+
+/// (c) + (e): `/me` failed — only now "Identity unavailable", and the bar
+/// no longer names an account the menu cannot confirm.
+#[test]
+fn account_menu_says_unavailable_only_when_me_fails() {
+    let mut h = signed_in_harness("admin");
+    open_account_menu(&mut h);
+    let menu = answer_me(&mut h, Err("connection refused".into()));
+    assert!(
+        menu.contains("Identity unavailable") && !menu.contains("Signed in as"),
+        "{menu}"
+    );
+    assert!(header_of(&menu).contains("◎ Account"), "{menu}");
+    assert!(!copy_user_id_enabled(&h));
+}
+
+/// A closed account menu stays closed when `/me` answers afterwards.
+#[test]
+fn closed_account_menu_does_not_reopen_on_the_me_answer() {
+    let mut h = signed_in_harness("admin");
+    let menu = open_account_menu(&mut h);
+    assert!(menu.contains("Copy user id"), "{menu}");
+    h.press_escape();
+    let screen = h.turn();
+    assert!(!screen.contains("Copy user id"), "{screen}");
+    let screen = answer_me(
+        &mut h,
+        Ok(serde_json::json!({"principal": {"user_id": "admin"}})),
+    );
+    assert!(!screen.contains("Copy user id"), "{screen}");
+}

@@ -6,9 +6,14 @@ use crate::{
     ui::{chrome, UiCtx},
 };
 use abstracttui::{
+    app::anchored::{DismissReason, Popup},
     app::{ContextMenu, ContextMenuItem},
     prelude::*,
     text,
+};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
 };
 
 pub struct Action {
@@ -24,11 +29,7 @@ pub fn right_plan(rect: Rect, account: &AccountIdentity, conn: &Conn) -> Vec<Act
         Conn::Unknown => "◌",
         Conn::Down(..) => "✗",
     };
-    let user = if account.user_id.is_empty() {
-        "Account"
-    } else {
-        &account.user_id
-    };
+    let user = account.name().unwrap_or("Account");
     let account = format!("◎ {} {orb} ▾", text::truncate_ellipsis(user, 16));
     let items = if rect.w >= 140 {
         vec![
@@ -97,24 +98,17 @@ pub fn open_tools(cx: Scope, store: Store, ctx: &UiCtx, anchor: Rect) {
     .open(cx, Point::new(anchor.x, anchor.bottom()));
 }
 
-pub fn open_account(cx: Scope, store: Store, ctx: &UiCtx, anchor: Rect) {
-    ctx.send(Cmd::LoadAccount);
-    let account = store.account.get_untracked();
+/// The account menu's rows for one identity (the bar's [`right_plan`]
+/// reads the same [`AccountIdentity::name`]).
+fn account_items(account: &AccountIdentity, gateway_label: &str) -> Vec<ContextMenuItem> {
     let mut items = vec![
-        ContextMenuItem::new(
-            "identity",
-            if account.user_id.is_empty() {
-                "Identity unavailable".into()
-            } else {
-                format!("Signed in as {}", account.user_id)
-            },
-        )
-        .disabled(true),
-        ContextMenuItem::new("host", format!("Gateway: {}", ctx.gateway_label)).disabled(true),
+        ContextMenuItem::new("identity", account.menu_line()).disabled(true),
+        ContextMenuItem::new("host", format!("Gateway: {gateway_label}")).disabled(true),
         ContextMenuItem::new("status", "Connection status"),
         ContextMenuItem::new("companion-chat", "Companion"),
         ContextMenuItem::new("companion", "Companion settings"),
-        ContextMenuItem::new("copy-user", "Copy user id").disabled(account.user_id.is_empty()),
+        ContextMenuItem::new("copy-user", "Copy user id")
+            .disabled(account.copyable_user_id().is_none()),
         ContextMenuItem::new("disconnect", "Disconnect this terminal…"),
     ];
     if !account.tenant_id.is_empty() && account.tenant_id != "default" {
@@ -126,27 +120,75 @@ pub fn open_account(cx: Scope, store: Store, ctx: &UiCtx, anchor: Rect) {
     if !account.error.is_empty() {
         items.insert(
             1,
-            ContextMenuItem::new("identity-error", account.error).disabled(true),
+            ContextMenuItem::new("identity-error", account.error.clone()).disabled(true),
         );
     }
+    items
+}
+
+/// Open the account menu. A menu's rows are fixed when it opens, so while
+/// it is open a change of the identity (the `/me` answer arriving) reopens
+/// it in place with the new rows.
+pub fn open_account(cx: Scope, store: Store, ctx: &UiCtx, anchor: Rect) {
+    ctx.send(Cmd::LoadAccount);
+    let watch = cx.child();
+    let popup: Rc<RefCell<Option<Popup>>> = Rc::default();
+    let shown: Rc<RefCell<Vec<ContextMenuItem>>> = Rc::default();
+    let replacing = Rc::new(Cell::new(false));
+    let closed = Rc::new(Cell::new(false));
     let context = ctx.clone();
-    ContextMenu::new(items)
-        .overlays(&ctx.overlays)
-        .min_width(32)
-        .on_action(move |key| match key {
-            "companion-chat" => super::companion_view::open_conversation(store),
-            "companion" => super::companion_view::settings(cx, store, &context),
-            "status" => {
-                super::chrome_action(cx, store, &context, chrome::ACT_CONNECTION);
-            }
-            "copy-user" => {
-                abstracttui::app::selection::copy_to_clipboard(account.user_id.clone());
-                store.notify("Copied user id");
-            }
-            "disconnect" => confirm_disconnect(cx, store, &context),
-            _ => {}
-        })
-        .open(cx, Point::new(anchor.x, anchor.bottom()));
+    watch.effect(move || {
+        if closed.get() {
+            return;
+        }
+        let account = store.account.get();
+        let items = account_items(&account, &context.gateway_label);
+        if *shown.borrow() == items {
+            return;
+        }
+        let previous = popup.borrow_mut().take();
+        if let Some(previous) = previous {
+            replacing.set(true);
+            previous.dismiss(DismissReason::Commit);
+            replacing.set(false);
+        }
+        *shown.borrow_mut() = items.clone();
+        let action_ctx = context.clone();
+        let (replacing, closed_by_user) = (replacing.clone(), closed.clone());
+        let opened = abstracttui::reactive::untrack(|| {
+            ContextMenu::new(items)
+                .overlays(&context.overlays)
+                .min_width(32)
+                .on_dismiss(move |_| {
+                    if !replacing.get() {
+                        closed_by_user.set(true);
+                        if watch.is_alive() {
+                            watch.dispose();
+                        }
+                    }
+                })
+                .on_action(move |key| match key {
+                    "companion-chat" => super::companion_view::open_conversation(store),
+                    "companion" => super::companion_view::settings(cx, store, &action_ctx),
+                    "status" => {
+                        super::chrome_action(cx, store, &action_ctx, chrome::ACT_CONNECTION);
+                    }
+                    "copy-user" => {
+                        if let Some(id) = account.copyable_user_id() {
+                            abstracttui::app::selection::copy_to_clipboard(id.to_string());
+                            store.notify("Copied user id");
+                        }
+                    }
+                    "disconnect" => confirm_disconnect(cx, store, &action_ctx),
+                    _ => {}
+                })
+                .open(cx, Point::new(anchor.x, anchor.bottom()))
+        });
+        if opened.is_none() {
+            closed.set(true);
+        }
+        *popup.borrow_mut() = opened;
+    });
 }
 
 pub fn open_menu(
