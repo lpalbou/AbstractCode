@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [web 0.16.5] - 2026-12-09
+
+- Served by the gateway (`/apps/code/`), AbstractCode keeps its own sign-in, separate from the
+  console's. When that sign-in ends while the page is open (for example after a password change
+  or when its lifetime runs out), the app now reloads once and the gateway console signs it in
+  again, bringing you back to the conversation you had open, instead of the Automations list
+  saying "Sign in to the gateway to manage automations. Open Code from the gateway console to
+  sign in." while the console is signed in.
+- While a message is typed but not sent (or turns are queued, files are uploading, or an
+  automation edit is not saved yet), the app does not reload: a notice at the top says the sign-in
+  has ended and offers **Sign in again**.
+- **Disconnect** in the account menu stays signed out: the app does not sign itself in again
+  after you disconnect, in this tab or another; a notice says so and offers **Sign in again**.
+- A kept conversation is reopened only when the same account signs back in.
+
 ## [web 0.16.4] - 2026-11-25
 
 - Rename a conversation: the pencil next to a card's archive icon or F2 on a focused card turns

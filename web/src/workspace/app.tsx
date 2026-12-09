@@ -161,6 +161,7 @@ import {
   type QueueIntent,
 } from "./app_state";
 import { liveConnectionNotice, unreachableBannerText } from "./live_connection";
+import { appSignInHolds, appSignInState, restorePageLocation, setAppSignInGuards, signInAgainNow, subscribeAppSignIn } from "./app_sign_in";
 
 const APP_IDENTITY = appIdentity("abstractcode", __APP_VERSION__);
 
@@ -197,6 +198,10 @@ export function CodeWorkspace() {
   const [avatarReplyContext, setAvatarReplyContext] = useState<ChatMessage | null>(null);
   const [avatarAttended, setAvatarAttended] = useState(false);
   const onAuthError = useCallback(() => {
+    // The gateway's app gate ended this app's sign-in (app_sign_in.ts): the page is reloading or
+    // waits for "Sign in again". A re-probe would read the gate's refusal as "unknown" and reset
+    // the page's identity (a new conversation, cleared queue and uploads).
+    if (appSignInHolds()) return;
     void connection.refresh();
   }, [connection.refresh]);
   const catalog = useWorkspaceCatalog(identity, onAuthError);
@@ -744,6 +749,23 @@ export function CodeWorkspace() {
     const index = Number(id.split(":")[1]);
     setAttachments((items) => items.filter((_, n) => n !== index));
   };
+  // Sign-in recovery under the gateway (app_sign_in.ts): never reload over unsent work, and
+  // restore a kept #… location only for the same signed-in identity.
+  const unsentWorkRef = useRef(false);
+  // An automation edit not saved yet (set below, where the settings draft lives).
+  const automationUnsavedRef = useRef(false);
+  unsentWorkRef.current = Boolean(draft.trim()) || queue.length > 0 || sending || attachments.length > 0 || uploads.items.length > 0;
+  const signInIdentityRef = useRef(identity);
+  signInIdentityRef.current = identity;
+  useEffect(() => {
+    setAppSignInGuards({ hasUnsavedWork: () => unsentWorkRef.current || automationUnsavedRef.current, identity: () => signInIdentityRef.current });
+    return () => setAppSignInGuards(null);
+  }, []);
+  useEffect(() => {
+    if (identity) restorePageLocation(identity);
+  }, [identity]);
+  const [appSignIn, setAppSignIn] = useState(appSignInState);
+  useEffect(() => subscribeAppSignIn(setAppSignIn), []);
   /** Queue files (picked, dropped, pasted, or read from the workspace); returns each file's chip state. */
   function attachUploads(files: File[]): Pick<ComposerAttachment, "name" | "state" | "error">[] {
     uploads.add(files);
@@ -1796,6 +1818,7 @@ export function CodeWorkspace() {
     (automationId, changes, expected) => automations.revise(automationId, changes, expected),
     catalog.toolCatalog,
   );
+  automationUnsavedRef.current = automationSettings?.save.status === "saving" || automationSettings?.save.status === "error";
   /**
    * One settings panel of the rail, bound to the selection: an automation's
    * definition (binding line + revision + save outcome on top) or the
@@ -2254,6 +2277,17 @@ export function CodeWorkspace() {
             connection={connection}
           />
         </header>
+        {appSignIn.signInRequired ? (
+          <div className="code-alert" role="alert">
+            <Icon name="warning" size={16} />
+            <span>
+              {appSignIn.reason === "disconnected"
+                ? "You disconnected AbstractCode. Sign in again to keep working."
+                : "Your AbstractCode sign-in has ended. Copy anything you have not sent yet, then sign in again."}
+            </span>
+            <button onClick={() => signInAgainNow()}>Sign in again</button>
+          </div>
+        ) : null}
         <div className="code-content">
           {automationView ? (
             <AutomationMain

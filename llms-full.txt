@@ -73,7 +73,7 @@ voice routes need AbstractGateway 0.13.0 or later; the browser client 0.15.0
 (shared unread markers, the Avatar view's live line and Findings, the `Paused · N`
 section) needs 0.20.0 or later; with an older gateway every update shows as progress
 and automations are listed without sections. `@` mentions and answer authors
-(terminal 0.15.0, browser 0.16.4) need 0.21.0 or later.
+(terminal 0.15.0, browser 0.16.5) need 0.21.0 or later.
 
 Then start whichever client you prefer:
 
@@ -1426,6 +1426,14 @@ Open the app through an https address (for example with `tailscale serve`;
 the gateway console's Network page explains how) or on the gateway's own
 computer. See [Opening the app from another computer over http](web.md#opening-the-app-from-another-computer-over-http).
 
+**The browser app says "Sign in to the gateway to manage automations. Open Code from the gateway console to sign in." while the console is signed in.**
+AbstractCode served at `/apps/code/` has its own sign-in, separate from the
+console's, and it has ended (for example after a password change). Web 0.16.5
+and later reload once and sign in again through the console on their own; with
+an unsent message the app shows **Sign in again** instead. With an older
+version, reload the page or open AbstractCode again from the console's **Apps**
+page. See [When the app's sign-in ends](deployment-web.md#when-the-apps-sign-in-ends).
+
 **`not signed in to <gateway>` at launch, or "not signed in" in the app.**
 The gateway is running and reachable but refuses this client's credential:
 none is saved, the saved token was rotated, or the saved session has ended
@@ -1652,7 +1660,7 @@ language models and tooling.
 
 # AbstractCode Web
 
-Browser version 0.16.4 lets you rename a conversation from its card (a gateway that stores names; see [Renaming a conversation](#renaming-a-conversation)). Version 0.16.3 asks you to sign in again in the Automations list when your gateway sign-in has ended. Version 0.16.2 shows a picture attached to a message as a thumbnail; clicking it opens the picture at its actual size. Version 0.16.1 keeps turns addressed only to entities silent for the agent, including after you reopen the conversation. Confirmed question-resolution badges show the recorded notice; clicking one opens its notice details. Private entries reveal no title.
+Browser version 0.16.5 signs you back in on its own when, under the gateway, AbstractCode's sign-in has ended while the page was open (see [When the app's sign-in ends](deployment-web.md#when-the-apps-sign-in-ends)). Version 0.16.4 lets you rename a conversation from its card (a gateway that stores names; see [Renaming a conversation](#renaming-a-conversation)). Version 0.16.3 asks you to sign in again in the Automations list when your gateway sign-in has ended. Version 0.16.2 shows a picture attached to a message as a thumbnail; clicking it opens the picture at its actual size. Version 0.16.1 keeps turns addressed only to entities silent for the agent, including after you reopen the conversation. Confirmed question-resolution badges show the recorded notice; clicking one opens its notice details. Private entries reveal no title.
 AbstractCode Web is a gateway-authenticated workspace for coding agents and registered workflows. The browser observes durable runs; it does not execute models, workflow nodes, or tools locally.
 
 Start with [getting started](getting-started.md). For hosting and authentication, see [web deployment](deployment-web.md).
@@ -1928,6 +1936,16 @@ The browser uses a same-origin application server, which authenticates to Abstra
 AbstractGateway (0.7.0 or later) can install, start and serve AbstractCode itself: the console's **Apps** page opens it at `http(s)://<gateway>/apps/code/`, one port and one address for the console, the API and every app. The gateway starts the web server on `127.0.0.1` and relays to it; **Open** signs the browser in to AbstractCode as the signed-in gateway user, so there is no second sign-in. This is the simplest deployment, and the only address you need to expose (or tunnel) for a remote machine.
 
 Under the mount, AbstractCode follows the shared app-server contract: every response carries `X-AbstractFramework-App: code; mount=1`, the page is served with `<base href="/apps/code/">`, every asset and API call is relative to that base, the session cookies are scoped to `Path=/apps/code/`, and the browser's real address (forwarded by the gateway) is what the gateway sees for AbstractCode's calls.
+
+### When the app's sign-in ends
+
+**Open** gives AbstractCode its own gateway session, separate from the console's. That session can end while the page stays open: a password change ends every other session of the account, and a session also ends when its lifetime runs out. From then on the gateway answers each of the app's requests with `401` and `reason: "app_sign_in_required"`, while the console is still signed in.
+
+AbstractCode (web 0.16.5 or later) recognizes that answer and reloads the page once. The gateway sends the reload to the console, which signs AbstractCode in again as the console's user and brings you back; the conversation you had open is reopened when the same account signs back in. If the console is signed out too, sign in there and the app opens afterwards.
+
+- With a message typed but not sent, queued turns, uploads in progress or an automation edit not saved yet, the app does not reload on its own: a notice at the top says the sign-in has ended and offers **Sign in again**. Copy anything you want to keep first.
+- After **Disconnect** in the account menu, the app stays signed out, in every tab: a notice says so and offers **Sign in again**.
+- The app reloads at most once a minute for this, so a sign-in that keeps failing shows the notice instead of reloading repeatedly.
 
 ## Run the web server yourself
 
@@ -4817,6 +4835,21 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
+
+## [web 0.16.5] - 2026-12-09
+
+- Served by the gateway (`/apps/code/`), AbstractCode keeps its own sign-in, separate from the
+  console's. When that sign-in ends while the page is open (for example after a password change
+  or when its lifetime runs out), the app now reloads once and the gateway console signs it in
+  again, bringing you back to the conversation you had open, instead of the Automations list
+  saying "Sign in to the gateway to manage automations. Open Code from the gateway console to
+  sign in." while the console is signed in.
+- While a message is typed but not sent (or turns are queued, files are uploading, or an
+  automation edit is not saved yet), the app does not reload: a notice at the top says the sign-in
+  has ended and offers **Sign in again**.
+- **Disconnect** in the account menu stays signed out: the app does not sign itself in again
+  after you disconnect, in this tab or another; a notice says so and offers **Sign in again**.
+- A kept conversation is reopened only when the same account signs back in.
 
 ## [web 0.16.4] - 2026-11-25
 

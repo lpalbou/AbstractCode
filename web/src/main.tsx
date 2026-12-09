@@ -7,8 +7,15 @@ import { installViewportVars } from "@abstractframework/ui-kit";
 // The conversation snapshot imported by app owns the complete shared chat CSS too.
 // Loading an older installed copy alongside it resurrects removed avatar styles.
 import { CodeWorkspace, WorkspaceErrorBoundary } from "./workspace/app";
+import { installAppSignInRecovery } from "./workspace/app_sign_in";
 import { installKeyboardFlag } from "./workspace/layout";
 import "./workspace/workspace.css";
+
+// Served by the gateway at /apps/code/: when the app's own gateway session ends while the page
+// stays open, the gateway's app gate refuses every request (401 app_sign_in_required). Reload
+// once (keeping the #… location) so the gateway console signs the app in again. Before the app
+// renders: a kept location is restored before the app reads it.
+installAppSignInRecovery();
 
 // Dev DX: avoid "hard refresh" loops caused by a previously-installed service worker caching assets.
 if (import.meta.env.DEV && "serviceWorker" in navigator) {

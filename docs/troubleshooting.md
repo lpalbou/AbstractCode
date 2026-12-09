@@ -40,6 +40,14 @@ Open the app through an https address (for example with `tailscale serve`;
 the gateway console's Network page explains how) or on the gateway's own
 computer. See [Opening the app from another computer over http](web.md#opening-the-app-from-another-computer-over-http).
 
+**The browser app says "Sign in to the gateway to manage automations. Open Code from the gateway console to sign in." while the console is signed in.**
+AbstractCode served at `/apps/code/` has its own sign-in, separate from the
+console's, and it has ended (for example after a password change). Web 0.16.5
+and later reload once and sign in again through the console on their own; with
+an unsent message the app shows **Sign in again** instead. With an older
+version, reload the page or open AbstractCode again from the console's **Apps**
+page. See [When the app's sign-in ends](deployment-web.md#when-the-apps-sign-in-ends).
+
 **`not signed in to <gateway>` at launch, or "not signed in" in the app.**
 The gateway is running and reachable but refuses this client's credential:
 none is saved, the saved token was rotated, or the saved session has ended

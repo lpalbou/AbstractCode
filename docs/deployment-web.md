@@ -8,6 +8,16 @@ AbstractGateway (0.7.0 or later) can install, start and serve AbstractCode itsel
 
 Under the mount, AbstractCode follows the shared app-server contract: every response carries `X-AbstractFramework-App: code; mount=1`, the page is served with `<base href="/apps/code/">`, every asset and API call is relative to that base, the session cookies are scoped to `Path=/apps/code/`, and the browser's real address (forwarded by the gateway) is what the gateway sees for AbstractCode's calls.
 
+### When the app's sign-in ends
+
+**Open** gives AbstractCode its own gateway session, separate from the console's. That session can end while the page stays open: a password change ends every other session of the account, and a session also ends when its lifetime runs out. From then on the gateway answers each of the app's requests with `401` and `reason: "app_sign_in_required"`, while the console is still signed in.
+
+AbstractCode (web 0.16.5 or later) recognizes that answer and reloads the page once. The gateway sends the reload to the console, which signs AbstractCode in again as the console's user and brings you back; the conversation you had open is reopened when the same account signs back in. If the console is signed out too, sign in there and the app opens afterwards.
+
+- With a message typed but not sent, queued turns, uploads in progress or an automation edit not saved yet, the app does not reload on its own: a notice at the top says the sign-in has ended and offers **Sign in again**. Copy anything you want to keep first.
+- After **Disconnect** in the account menu, the app stays signed out, in every tab: a notice says so and offers **Sign in again**.
+- The app reloads at most once a minute for this, so a sign-in that keeps failing shows the notice instead of reloading repeatedly.
+
 ## Run the web server yourself
 
 Configure gateway user authentication and provision a user/token through your gateway's administration process. Then:
