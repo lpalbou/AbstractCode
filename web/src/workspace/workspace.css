@@ -2946,6 +2946,9 @@ select option {
   padding: 8px 12px;
   border-radius: 8px;
 }
+/* The new-conversation row is its one-line title: no reserved second line. */
+.code-session-placeholder .af-session-card__open,
+.code-sidebar .code-session-placeholder .af-session-card__open { min-height: 0; }
 .code-sidebar .af-session-card__open:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 .code-sidebar .af-session-card__heading { align-items: flex-start; gap: 8px; }
 .code-sidebar .af-session-card__title {

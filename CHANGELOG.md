@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [web 0.16.6] - 2026-12-09
+
+- The sidebar's **New conversation** row is its title alone, one line high: no "Ready when you
+  are" line and no empty space below the title.
+
 ## [web 0.16.5] - 2026-12-09
 
 - Served by the gateway (`/apps/code/`), AbstractCode keeps its own sign-in, separate from the

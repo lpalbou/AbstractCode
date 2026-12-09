@@ -2158,7 +2158,6 @@ export function CodeWorkspace() {
             <div className="af-session-card code-session-placeholder" data-selected="true">
               <button type="button" className="af-session-card__open" aria-current="page" onClick={() => setSidebarOpen(false)}>
                 <span className="af-session-card__title">New conversation</span>
-                <span className="af-session-card__meta">Ready when you are</span>
               </button>
             </div>
           ) : null}
