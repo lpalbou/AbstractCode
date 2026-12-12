@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [web 0.17.0] - 2026-12-12
+
 - AbstractCode waits until it is ready before it lets you write. Right after an update or a sign-in,
   a message sent before the gateway had answered with your workflows, tools and workspace policy was
   refused with "Could not send this message: Choose a workflow first.", although the gateway has a
