@@ -73,7 +73,7 @@ voice routes need AbstractGateway 0.13.0 or later; the browser client 0.15.0
 (shared unread markers, the Avatar view's live line and Findings, the `Paused · N`
 section) needs 0.20.0 or later; with an older gateway every update shows as progress
 and automations are listed without sections. `@` mentions and answer authors
-(terminal 0.15.0, browser 0.17.0) need 0.21.0 or later.
+(terminal 0.15.0, browser 0.17.1) need 0.21.0 or later.
 
 Then start whichever client you prefer:
 
@@ -1673,7 +1673,7 @@ language models and tooling.
 
 # AbstractCode Web
 
-Browser version 0.17.0 waits until it is ready before it lets you write: right after an update or a sign-in, a window with a spinning ring says what is being read from the gateway, and a message can no longer be refused with "Choose a workflow first." (see [Working in the interface](#working-in-the-interface)). Version 0.16.6 shows the sidebar's new-conversation row as its title alone, one line high. Version 0.16.5 signs you back in on its own when, under the gateway, AbstractCode's sign-in has ended while the page was open (see [When the app's sign-in ends](deployment-web.md#when-the-apps-sign-in-ends)). Version 0.16.4 lets you rename a conversation from its card (a gateway that stores names; see [Renaming a conversation](#renaming-a-conversation)). Version 0.16.3 asks you to sign in again in the Automations list when your gateway sign-in has ended. Version 0.16.2 shows a picture attached to a message as a thumbnail; clicking it opens the picture at its actual size. Version 0.16.1 keeps turns addressed only to entities silent for the agent, including after you reopen the conversation. Confirmed question-resolution badges show the recorded notice; clicking one opens its notice details. Private entries reveal no title.
+Browser version 0.17.1 draws the sidebar's cards sooner (the reads a page needs go first, the automations are read in one request) and gives the Conversations and Automations headers their band back. Version 0.17.0 waits until it is ready before it lets you write: right after an update or a sign-in, a window with a spinning ring says what is being read from the gateway, and a message can no longer be refused with "Choose a workflow first." (see [Working in the interface](#working-in-the-interface)). Version 0.16.6 shows the sidebar's new-conversation row as its title alone, one line high. Version 0.16.5 signs you back in on its own when, under the gateway, AbstractCode's sign-in has ended while the page was open (see [When the app's sign-in ends](deployment-web.md#when-the-apps-sign-in-ends)). Version 0.16.4 lets you rename a conversation from its card (a gateway that stores names; see [Renaming a conversation](#renaming-a-conversation)). Version 0.16.3 asks you to sign in again in the Automations list when your gateway sign-in has ended. Version 0.16.2 shows a picture attached to a message as a thumbnail; clicking it opens the picture at its actual size. Version 0.16.1 keeps turns addressed only to entities silent for the agent, including after you reopen the conversation. Confirmed question-resolution badges show the recorded notice; clicking one opens its notice details. Private entries reveal no title.
 AbstractCode Web is a gateway-authenticated workspace for coding agents and registered workflows. The browser observes durable runs; it does not execute models, workflow nodes, or tools locally.
 
 Start with [getting started](getting-started.md). For hosting and authentication, see [web deployment](deployment-web.md).
@@ -4850,6 +4850,29 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
+
+## [web 0.17.1] - 2026-12-12
+
+- The sidebar's cards appear sooner. Over plain HTTP the browser opens six connections to the
+  gateway, and at load the app asked for about twelve things at once: reads that nothing on screen
+  waits for (the event history, the read marks, the voice defaults, the card labels) took
+  connections ahead of the automation list and the selected workflow's inputs. Those background
+  reads now start once the workspace is ready. Against a gateway answering every request in one
+  second, the automation cards are drawn after 2.4 s instead of 7.4 s and the wait window closes
+  after 3.3 s instead of 4.3 s; a load sends 30 requests instead of 38.
+- The automations are read in one request instead of three pages one after the other, and the
+  cards are drawn as soon as it answers. The archived automations and the archived conversations
+  are no longer listed a second time only to be counted (gateways 0.25.0 and 0.21.0 and later
+  already send the counts).
+- The lists are read again when the event stream starts only if something happened during the
+  load: the app asks where the stream stands before it reads the lists (AbstractGateway 0.29.0
+  and later answer `me/events?limit=0`; with an older gateway the lists are read once more, as
+  before).
+- A conversation's unread dot shows only once its read mark has been read: no dot appears and
+  disappears while the page loads.
+- The **Conversations** and **Automations** headers of the sidebar are a band again, brighter
+  than the cards beneath in the dark themes and a visible shade in the light ones, open and
+  folded. Their titles and count keep a contrast of at least 4.5:1 on it in every theme.
 
 ## [web 0.17.0] - 2026-12-12
 

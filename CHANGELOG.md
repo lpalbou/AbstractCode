@@ -7,6 +7,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [web 0.17.1] - 2026-12-12
+
+- The sidebar's cards appear sooner. Over plain HTTP the browser opens six connections to the
+  gateway, and at load the app asked for about twelve things at once: reads that nothing on screen
+  waits for (the event history, the read marks, the voice defaults, the card labels) took
+  connections ahead of the automation list and the selected workflow's inputs. Those background
+  reads now start once the workspace is ready. Against a gateway answering every request in one
+  second, the automation cards are drawn after 2.4 s instead of 7.4 s and the wait window closes
+  after 3.3 s instead of 4.3 s; a load sends 30 requests instead of 38.
+- The automations are read in one request instead of three pages one after the other, and the
+  cards are drawn as soon as it answers. The archived automations and the archived conversations
+  are no longer listed a second time only to be counted (gateways 0.25.0 and 0.21.0 and later
+  already send the counts).
+- The lists are read again when the event stream starts only if something happened during the
+  load: the app asks where the stream stands before it reads the lists (AbstractGateway 0.29.0
+  and later answer `me/events?limit=0`; with an older gateway the lists are read once more, as
+  before).
+- A conversation's unread dot shows only once its read mark has been read: no dot appears and
+  disappears while the page loads.
+- The **Conversations** and **Automations** headers of the sidebar are a band again, brighter
+  than the cards beneath in the dark themes and a visible shade in the light ones, open and
+  folded. Their titles and count keep a contrast of at least 4.5:1 on it in every theme.
+
 ## [web 0.17.0] - 2026-12-12
 
 - AbstractCode waits until it is ready before it lets you write. Right after an update or a sign-in,
