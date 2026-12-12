@@ -120,3 +120,49 @@ jobs:
 
       - name: Validate npm package contents
         run: npm pack --dry-run
+
+  # The readiness gate in a real browser (web/e2e/readiness_gate.spec.ts): the spec serves the built
+  # app (dist/) with its own `node bin/cli.js` on a free port and answers every gateway request in the
+  # browser, so no gateway is needed. About 5 to 7 minutes (one serial group: a retry reruns the file). A separate job so it can be kept or dropped
+  # on its own; it does not gate the web job above.
+  web-readiness-e2e:
+    name: Readiness gate in a browser (web e2e)
+    needs: web
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build
+        run: npm run build
+
+      - name: Install the browser
+        run: npx playwright install --with-deps chromium
+
+      # The spec waits on real timers (the 20 s "not answered yet" point among them): one retry and a
+      # roomier per-test limit for a slower runner, for this job only (the repo config is unchanged).
+      - name: Readiness gate e2e
+        run: npx playwright test e2e/readiness_gate.spec.ts --retries=1 --timeout=120000
+
+      - name: Keep the report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: readiness-e2e-report
+          path: |
+            web/e2e/playwright-report
+            web/e2e/test-results
+          if-no-files-found: ignore

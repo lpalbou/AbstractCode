@@ -162,6 +162,11 @@ import {
 } from "./app_state";
 import { liveConnectionNotice, unreachableBannerText } from "./live_connection";
 import { appSignInHolds, appSignInState, restorePageLocation, setAppSignInGuards, signInAgainNow, subscribeAppSignIn } from "./app_sign_in";
+import { appShortcut, turnWorkflowChoice, choicesForSelection, composerControls, composerHold, listsAfterRunEnd, pendingConversationChoice, selectionForTurn, turnNotReady, unresolvedChoice, workspaceReadiness, type Readiness } from "./workspace_readiness";
+import { draftAfterStart, holdStart, isMovedStart, movedNotice, movedStart, type StartFrom } from "./held_start";
+import { ReadinessGate, useReadinessGate } from "./readiness_gate";
+import { createWaiter } from "./readiness_waiter";
+import { transientFailure } from "./deadline";
 
 const APP_IDENTITY = appIdentity("abstractcode", __APP_VERSION__);
 
@@ -184,6 +189,9 @@ function ConversationAvatar({ voice, active, pending, failed, paused }: { voice:
   const microphone = useVoiceLevel(voice.voice_ptt_recording ? voice : null);
   return <ActivityAvatar design="watch-hover" size={320} pose={voice.voice_ptt_recording ? "listening" : voice.tts_speaking ? "speaking" : paused || pending ? "waiting" : active ? "thinking" : failed ? "error" : "ready"} level={voice.voice_ptt_recording ? microphone : 0} label="Your assistant" />;
 }
+
+/** How long a start made during a wait (after the first readiness) waits for it to end. */
+const START_HOLD_MS = 25_000;
 
 export function CodeWorkspace() {
   const connection = useGatewayConnection({
@@ -265,10 +273,12 @@ export function CodeWorkspace() {
     preferences.streamReplies,
     catalog.streaming,
   );
-  // "@default" (the gateway default agent workflow) or a catalog workflow id.
-  const [selection, setSelection] = useState(DEFAULT_PREFERENCES.workflow);
+  // "@default" (the gateway default agent workflow) or a catalog workflow id, as last set; the
+  // selection used (`selection`, below) is what the effects settle it to (selectionForTurn).
+  const [selectionState, setSelection] = useState(DEFAULT_PREFERENCES.workflow);
   // The header picker's choices: exactly what the gateway lists for this app
-  // (GET /bundles?executable_for=abstractcode.agent.v1), never widened here.
+  // (GET /bundles?executable_for=abstractcode.agent.v1), never widened here. Where a person's own
+  // choice is LOOKED FOR is wider when the gateway gave no such list: `choices` below.
   const visibleChoices = useMemo(
     () => executableChoices(catalog.executable.data),
     [catalog.executable.data],
@@ -282,9 +292,18 @@ export function CodeWorkspace() {
   );
   const accountWorkflow = useAccountWorkflow(identity, clearDeviceWorkflow);
   const accountManaged = accountWorkflow.state.status === "ok";
+  // Where a person's own choice is looked for: this app's workflow list, or, when the gateway gave
+  // none, the agent workflows of the full listing (workspace_readiness.ts choicesForSelection).
+  const choices = useMemo(
+    () => choicesForSelection(catalog.executable.data ? visibleChoices : null, catalog.workflows),
+    [catalog.executable.data, visibleChoices, catalog.workflows],
+  );
+  // The account's default applies once read, unless this browser's saved choice still does (its
+  // one-time move to the account has not been accepted yet: account_preferences.ts).
+  const accountChoiceApplies = accountWorkflow.state.status === "ok" && !accountWorkflow.state.deviceChoice;
   const defaultSelection =
-    accountWorkflow.state.status === "ok"
-      ? selectionFromAccountValue(accountWorkflow.state.row.value, visibleChoices)
+    accountWorkflow.state.status === "ok" && accountChoiceApplies
+      ? selectionFromAccountValue(accountWorkflow.state.row.value, choices)
       : preferences.workflow;
   const defaultSelectionRef = useRef(defaultSelection);
   defaultSelectionRef.current = defaultSelection;
@@ -292,23 +311,42 @@ export function CodeWorkspace() {
     () => gatewayDefaultDefinition(catalog.gatewayDefault, catalog.workflows),
     [catalog.gatewayDefault, catalog.workflows],
   );
-  const workflow =
-    selection === GATEWAY_DEFAULT
-      ? defaultWorkflow
-      : catalog.workflows.find((item) => item.id === selection) ||
-        visibleChoices.find((item) => item.id === selection) ||
-        null;
   // What the gateway said it started, for the run this page started.
   // The last start's iteration receipt (`limits` on the POST /runs/start answer) for "Last run: …".
   const [runLimits, setRunLimits] = useState<IterationLimitApplied | null>(null);
   const [resolvedNote, setResolvedNote] = useState<
     (ResolvedWorkflowNote & { runId: string }) | null
   >(null);
-  const isAgent = isChatAgent(workflow);
   const [session, setSession] = useState(route);
+  // Read by effects that fire on something else (a run's end): the catalog as it is now.
+  const catalogLoadingRef = useRef(catalog.loading);
+  catalogLoadingRef.current = catalog.loading;
+  // The run a reload opened (a run already over then refreshes nothing at its end: listsAfterRunEnd),
+  // and the runs this page started (their end always refreshes the lists).
+  const openedOnLoad = useRef(session.runId);
+  const startedRuns = useRef(new Set<string>());
+  // The catalog's lists are this identity's (workspace_readiness.ts).
+  const listed = Boolean(identity) && catalog.startSet.for === identity;
+  const listedRef = useRef(listed);
+  listedRef.current = listed;
+  // ...and the choices are known: never while this app's workflow list is being read again, so a
+  // refresh never changes the person's selection (review 2026-12-12, A2).
+  const choicesKnown = listed && catalog.executable.status !== "loading";
+  // The account's default, read and not yet applied by its effect (below) to a fresh conversation.
+  const accountDefaultKey =
+    accountWorkflow.state.status === "ok" && accountChoiceApplies
+      ? `${identity}|${accountWorkflow.state.row.value ?? ""}|${choices.length}`
+      : "";
+  const [accountKeySeen, setAccountKeySeen] = useState("");
+  // The opened conversation's workflow, read and applied by its effect (below): the key it applied.
+  const [conversationKeySeen, setConversationKeySeen] = useState("");
   // The listed item a conversation was opened from (its name, for the header while it is not listed).
   const [openedFrom, setOpenedFrom] = useState<(Pick<SessionSummary, "title" | "prompt"> & { sessionId: string }) | null>(null);
   const [draft, setDraft] = useState("");
+  const draftRef = useRef(draft);
+  draftRef.current = draft;
+  // Messages a held start did not send because the person moved on: kept whole until dismissed.
+  const [unsent, setUnsent] = useState<string[]>([]);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   // The whole gateway is paused (`event: host` on the open run's stream): the message waits.
@@ -368,6 +406,10 @@ export function CodeWorkspace() {
   const [schemaLoading, setSchemaLoading] = useState(false);
   const [schemaError, setSchemaError] = useState("");
   const [schemaRevision, setSchemaRevision] = useState(0);
+  // The workflow whose inputs were read (or failed to be): until it is the selected one, its inputs
+  // are not known, even in the render before the effect below marks them as loading.
+  const [schemaFor, setSchemaFor] = useState("");
+  const [schemaTransient, setSchemaTransient] = useState(false);
   const [inputs, setInputs] = useState<Record<string, unknown>>({});
   const [inputEditorError, setInputEditorError] = useState("");
   const [restoredInputs, setRestoredInputs] = useState<Record<
@@ -375,6 +417,9 @@ export function CodeWorkspace() {
     any
   > | null>(null);
   const [restoreError, setRestoreError] = useState("");
+  // Retry reads the conversation's last turn again in place; whether its failure was for want of an answer.
+  const [restoreRevision, setRestoreRevision] = useState(0);
+  const [restoreTransient, setRestoreTransient] = useState(false);
   // The shared rail restores its docked panel. Docs uses the standalone shared
   // drawer, independently of the current workspace panel.
   const [railPanel, setRailPanel] = useState<CodePanel | null>(null);
@@ -615,10 +660,6 @@ export function CodeWorkspace() {
     // The session-policy mode is the controller's: re-present when it (or what it stored) changes.
     [pendingInteraction, snapshot.records, snapshot.run, snapshot.sessionPolicyMode, snapshot.sessionPolicy, snapshot.sessionPolicyClamped, controller],
   );
-  const promptProperty = isAgent
-    ? "prompt"
-    : workflowPromptProperty(schema);
-  const chatReady = isAgent || Boolean(promptProperty && !schema?.required?.some((name: string) => name !== promptProperty));
   const effectiveWorkspace = String(
     restoredInputs?.workspace?.workspace_root ||
       (snapshot.run?.vars as any)?.workspace_root ||
@@ -636,14 +677,47 @@ export function CodeWorkspace() {
         workflows: catalog.workflows,
         conversationSessions: catalog.sessions,
         notesSessions: catalog.notesSessions,
-        catalogLoading: catalog.loading,
+        // While the shared list has not answered (or failed for want of an answer), a conversation on
+        // a shared workflow is not "gone": the readiness rule waits or says why (workspace_readiness.ts).
+        // Only before the first listing (a refresh never lifts a "workflow gone" refusal), or while the
+        // shared list got no answer (the readiness rule says why: workspace_readiness.ts).
+        catalogLoading: !listed || catalog.startSet.unread.some((line) => line.startsWith("Shared workflows")),
       }),
-    [session.sessionId, session.runId, restoredInputs, snapshot.run, catalog.workflows, catalog.sessions, catalog.notesSessions, catalog.loading],
+    [session.sessionId, session.runId, restoredInputs, snapshot.run, catalog.workflows, catalog.sessions, catalog.notesSessions, listed, catalog.startSet.unread],
   );
   const notesSession = restore.notesSession;
   const restoredWorkflow = restore.workflow;
   const restoredVersionNote = restore.versionNote;
   const restoreSelectionError = restore.error;
+  // The opened conversation's own workflow, once its last turn is read (conversationSelection).
+  const conversationChoice =
+    session.runId && restoredInputs && !notesSession
+      ? conversationSelection({ restoredInputs, restored: restoredWorkflow })
+      : undefined;
+  const pendingConversation = pendingConversationChoice({ sessionId: session.sessionId, runId: session.runId, choice: conversationChoice, seenKey: conversationKeySeen });
+  const conversationKey = pendingConversation.key;
+  // The selection the next turn uses: what the effects below will settle it to (selectionForTurn).
+  const selection = selectionForTurn({
+    selection: selectionState,
+    preferred: defaultSelection,
+    accountPending: Boolean(accountDefaultKey) && accountKeySeen !== accountDefaultKey,
+    conversation: pendingConversation.choice,
+    listed: choicesKnown,
+    visible: choices,
+    workflows: catalog.workflows,
+    runId: session.runId,
+  });
+  const workflow =
+    selection === GATEWAY_DEFAULT
+      ? defaultWorkflow
+      : catalog.workflows.find((item) => item.id === selection) ||
+        visibleChoices.find((item) => item.id === selection) ||
+        null;
+  const isAgent = isChatAgent(workflow);
+  const promptProperty = isAgent
+    ? "prompt"
+    : workflowPromptProperty(schema);
+  const chatReady = isAgent || Boolean(promptProperty && !schema?.required?.some((name: string) => name !== promptProperty));
   const currentSession =
     catalog.sessions.find((item) => item.sessionId === session.sessionId) ??
     catalog.notesSessions.find((item) => item.sessionId === session.sessionId);
@@ -781,6 +855,10 @@ export function CodeWorkspace() {
     uploads.clear();
     setError("");
     setNotice("");
+    // A person's words never reach another account: the messages kept after a dropped start go, and
+    // a start still waiting for the workspace is cancelled.
+    setUnsent([]);
+    heldStartRef.current?.abort();
     if (!identity) {
       setAttachments([]);
       setDraft("");
@@ -810,25 +888,23 @@ export function CodeWorkspace() {
     writePreferences(identity, preferences);
   }, [preferences, identity]);
   useEffect(() => {
-    // Until the catalog has loaded, a saved workflow id cannot be checked.
-    if (catalog.loading || !catalog.workflows.length) return;
+    // Until the catalog has loaded, a saved workflow id cannot be checked; while the choices are
+    // being read again, a selection is never changed (a refresh that fails keeps them).
+    if (!choicesKnown || !catalog.workflows.length) return;
     const next = reconcileSelection({
-      selection,
+      selection: selectionState,
       preferred: defaultSelection,
-      visible: visibleChoices,
+      visible: choices,
       workflows: catalog.workflows,
       runId: session.runId,
     });
-    if (next !== selection) setSelection(next);
-  }, [catalog.loading, catalog.workflows, visibleChoices, selection, defaultSelection, session.runId]);
+    if (next !== selectionState) setSelection(next);
+  }, [choicesKnown, catalog.workflows, choices, selectionState, defaultSelection, session.runId]);
   // A fresh conversation (no run yet) starts on the account's default once the gateway's answer
   // and the workflow list are in, and follows a change of that default.
-  const accountDefaultKey =
-    accountWorkflow.state.status === "ok"
-      ? `${identity}|${accountWorkflow.state.row.value ?? ""}|${visibleChoices.length}`
-      : "";
   useEffect(() => {
-    if (!accountDefaultKey || session.runId || !visibleChoices.length) return;
+    setAccountKeySeen(accountDefaultKey);
+    if (!accountDefaultKey || session.runId || !choices.length) return;
     setSelection(defaultSelectionRef.current);
   }, [accountDefaultKey]);
   useEffect(() => {
@@ -837,11 +913,13 @@ export function CodeWorkspace() {
     setInputEditorError("");
     setSchema(undefined);
     setSchemaError("");
+    setSchemaFor("");
     if (!workflow) {
       setSchemaLoading(false);
       return;
     }
     setSchemaLoading(true);
+    const asked = workflow.id;
     void fetchWorkflowSchema(workflow)
       .then((next) => {
         if (alive) {
@@ -850,10 +928,16 @@ export function CodeWorkspace() {
         }
       })
       .catch((e) => {
-        if (alive) setSchemaError(formatError(e));
+        if (alive) {
+          setSchemaError(formatError(e));
+          setSchemaTransient(transientFailure(e));
+        }
       })
       .finally(() => {
-        if (alive) setSchemaLoading(false);
+        if (alive) {
+          setSchemaLoading(false);
+          setSchemaFor(asked);
+        }
       });
     return () => {
       alive = false;
@@ -865,10 +949,12 @@ export function CodeWorkspace() {
     if (!identity || !session.runId) return;
     const abort = new AbortController();
     const loaded = session.runId;
-    const inputsOf = (runId: string) =>
-      gatewayRequest(gatewayApiPath(`runs/${encodeURIComponent(runId)}/input_data`), { signal: abort.signal });
-    void inputsOf(loaded)
-      .then(async (data) => {
+    // Not cut short when slow: the readiness gate says so and offers Retry and New conversation.
+    void (() => {
+      const signal = abort.signal;
+      const inputsOf = (runId: string) =>
+        gatewayRequest(gatewayApiPath(`runs/${encodeURIComponent(runId)}/input_data`), { signal });
+      return inputsOf(loaded).then(async (data) => {
         // An entity's reply to an @mention, or the person's turn the agent was not addressed in, is
         // a turn of the conversation, not its workflow: the conversation continues with its newest
         // agent turn's (`mentions.ts` isSideTurn). Only such turns: none is restored
@@ -876,19 +962,22 @@ export function CodeWorkspace() {
         if (!isSideTurn(data)) return data;
         const bundle = await gatewayRequest<any>(
           gatewayApiPath(`runs/${encodeURIComponent(loaded)}/history_bundle?include_session=true&include_subruns=false&ledger_max_items=1&detail=replay&session_turn_limit=201`),
-          { signal: abort.signal },
+          { signal },
         );
         const turn = conversationWorkflowTurn(bundle?.session?.turns, loaded);
         return turn ? inputsOf(turn) : data;
-      })
+      });
+    })()
       .then((data) => {
         setRestoredInputs(data);
       })
       .catch((reason) => {
-        if (!abort.signal.aborted) setRestoreError(formatError(reason));
+        if (abort.signal.aborted) return;
+        setRestoreError(formatError(reason));
+        setRestoreTransient(transientFailure(reason));
       });
     return () => abort.abort();
-  }, [session.runId, identity]);
+  }, [session.runId, identity, restoreRevision]);
   useEffect(() => {
     if (restoredInputs && restoredInputs.flow_id === workflow?.flowId && schema)
       setInputs({ ...schemaDefaults(schema), ...restoreWorkflowFields(schema, restoredInputs.input_data) });
@@ -929,16 +1018,144 @@ export function CodeWorkspace() {
     window.addEventListener("hashchange", update);
     return () => window.removeEventListener("hashchange", update);
   }, []);
+  // The run this page saw under way (its id), so its end refreshes the lists; a run that was
+  // already over when it was opened (a reload on a finished conversation) refreshes nothing: the
+  // first load lists the conversations itself (restarting it read the whole start set twice).
+  const seenLive = useRef("");
   useEffect(() => {
-    if (!session.runId || !terminal(snapshot.status)) return;
-    void catalog.refresh();
+    if (!session.runId) return;
+    const status = String(snapshot.status || "");
+    if (status && status !== "idle" && status !== "loading" && !terminal(status)) {
+      seenLive.current = session.runId;
+      return;
+    }
+    const lists = listsAfterRunEnd({
+      terminal: terminal(status),
+      runId: session.runId,
+      startedHere: startedRuns.current.has(session.runId),
+      seenLive: seenLive.current === session.runId,
+      openedOnLoad: session.runId === openedOnLoad.current,
+      loading: !listedRef.current || catalogLoadingRef.current,
+    });
+    if (lists === "none") return;
+    seenLive.current = "";
+    startedRuns.current.delete(session.runId);
+    if (lists === "conversations") void catalog.refreshSessions();
+    else void catalog.refresh();
   }, [session.runId, snapshot.status]);
   useEffect(() => {
-    if (!session.runId || !restoredInputs || notesSession) return;
-    const next = conversationSelection({ restoredInputs, restored: restoredWorkflow });
-    if (next) setSelection(next);
-  }, [session.runId, restoredInputs, restoredWorkflow?.id, notesSession]);
+    // The opened conversation continues with its own workflow, once its last turn is read
+    // (selectionForTurn applies it in the render before this).
+    setConversationKeySeen(conversationKey);
+    if (conversationChoice) setSelection(conversationChoice);
+  }, [conversationKey]);
   const sourceNote = session.runId && !isSideTurn(restoredInputs) ? selectionSourceNote(restoredInputs) : "";
+  // What a turn's start needs, in one place (workspace_readiness.ts): the gate over the workspace
+  // and every start read it.
+  // The person's own choice for a new conversation (the account's default, else the one saved in
+  // this browser), and whether it was found (workspace_readiness.ts unresolvedChoice).
+  // Only when the selection in use fell back to the gateway default: a workflow the person picked
+  // (shown in the picker) is what is sent, whatever the saved choice.
+  const ownChoice = session.runId || selection !== GATEWAY_DEFAULT
+    ? ""
+    : accountWorkflow.state.status === "ok" && accountChoiceApplies
+      ? accountWorkflow.state.row.value ?? ""
+      : preferences.workflow === GATEWAY_DEFAULT ? "" : preferences.workflow;
+  const ownChoiceFound =
+    accountWorkflow.state.status === "ok" && accountChoiceApplies
+      ? defaultSelection !== GATEWAY_DEFAULT
+      : choices.some((item) => item.id === preferences.workflow) || catalog.workflows.some((item) => item.id === preferences.workflow);
+  // An opened conversation's own workflow, read but not found in the lists on screen (it is looked for
+  // in the full listing and the shared list): never the gateway default meanwhile.
+  // A conversation made only of side turns (the agent never addressed) uses the picker's workflow.
+  const conversationUnresolved = Boolean(session.runId && restoredInputs && !notesSession && !isSideTurn(restoredInputs) && conversationChoice === undefined);
+  const conversationWorkflowName = String(restoredInputs?.workflow_id || restoredInputs?.flow_id || "this conversation's workflow");
+  // The workflow the next turn must use, and the lists that could still name it.
+  const turnChoice = turnWorkflowChoice({
+    runId: session.runId,
+    conversationUnresolved,
+    conversationWorkflow: conversationWorkflowName,
+    ownChoice,
+    ownChoiceFound,
+    unread: catalog.startSet.unread,
+  });
+  const readiness = workspaceReadiness({
+    connected: connection.connected,
+    identity,
+    startSet: catalog.startSet,
+    toolChoices: Object.keys(appToolLayer).length > 0 || Boolean(preferences.legacyTools),
+    newConversation: !session.runId,
+    account: accountWorkflow.state,
+    choiceUnresolved: listed ? unresolvedChoice({ choice: turnChoice.choice, resolved: turnChoice.found, unread: turnChoice.unread }) : "",
+    restore: { reading: Boolean(session.runId) && !restoredInputs && !restoreError, error: session.runId ? restoreError : "", transient: restoreTransient },
+    workflow,
+    schemaFor,
+    schemaError,
+    schemaTransient,
+  });
+  // The last committed readiness, for a start that waits for a later render (startTurn).
+  const readinessWaiter = useMemo(() => createWaiter<Readiness>(), []);
+  useEffect(() => readinessWaiter.publish(readiness));
+  // Retry reads again, in place, what is missing or still being read: the start set, the account's
+  // default, the conversation's last turn, the workflow's inputs. Resolves once those reads landed.
+  // `person`: the person asked (the gate's or the composer's Retry): everything missing or still
+  // being read is asked again. Otherwise (the automatic Retry, a held start): only what failed for
+  // want of an answer, never a read still in flight.
+  const retryReadiness = async (person = false) => {
+    const reads: Promise<unknown>[] = [];
+    const landed = (about: string) =>
+      readinessWaiter.next().then(() =>
+        readinessWaiter.until((r) => !(r.state === "waiting" && r.about === about), { timeoutMs: 25_000 }),
+      );
+    if (!listed) {
+      if (person) reads.push(catalog.refresh());
+    } else if (catalog.startSet.missing.length || catalog.startSet.unread.length) reads.push(catalog.retryStartSet(!person));
+    const account = accountWorkflow.state;
+    if ((person && (account.status === "loading" || account.status === "error")) || (account.status === "error" && account.transient))
+      reads.push(accountWorkflow.reload());
+    if (session.runId && ((person && (restoreError || !restoredInputs)) || (restoreError && restoreTransient))) {
+      setRestoreRevision((n) => n + 1);
+      reads.push(landed("conversation"));
+    }
+    if (workflow && ((person && (schemaError || schemaFor !== workflow.id)) || (schemaError && schemaTransient))) {
+      setSchemaRevision((n) => n + 1);
+      reads.push(landed("inputs"));
+    }
+    await Promise.race([Promise.all(reads), new Promise((resolve) => setTimeout(resolve, 25_000))]);
+  };
+  const readinessGate = useReadinessGate(readiness, identity, catalog.startSet.for, retryReadiness);
+  // The latest startTurn (a start that waited goes on with the render that ended the wait).
+  const startTurnRef = useRef(startTurn);
+  startTurnRef.current = startTurn;
+  // The gate is up (the app behind it is inert; shortcuts do nothing). It steps aside, still up,
+  // for the connection dialog opened from it.
+  const gateUp = Boolean(readinessGate.view);
+  const gateUpRef = useRef(gateUp);
+  gateUpRef.current = gateUp;
+  const behindGate = gateUp ? { inert: "" } : {};
+  // A dialog of the app open when the gate comes up (a new sign-in) closes: nothing behind the gate
+  // may be used, and portaled dialogs are not inside what the gate makes inert.
+  useEffect(() => {
+    if (!gateUp) return;
+    setNewAutomationOpen(false);
+    setDefaultWorkspacesOpen(false);
+    setDocsOpen(false);
+  }, [gateUp]);
+  // Without the gate, anything missing holds Send and Enter (typing goes on), with what is being read
+  // or what failed (and Retry).
+  const hold = composerHold(readiness, { gateShown: gateUp, active, overdue: readinessGate.overdue });
+  // A start that waits for readiness (held_start.ts): its Cancel, shown in the composer.
+  const [heldStart, setHeldStart] = useState<AbortController | null>(null);
+  const heldStartRef = useRef(heldStart);
+  heldStartRef.current = heldStart;
+  const controls = composerControls({ locked, stoppingStart, hold, heldStart: Boolean(heldStart), sending, paused });
+  // The message box gets the focus back when the gate goes (it had nothing behind it to return to).
+  useEffect(() => {
+    // Not on a touch screen (the on-screen keyboard would open over the page).
+    if (gateUp || typeof document === "undefined" || document.activeElement !== document.body) return;
+    if (typeof window.matchMedia === "function" && !window.matchMedia("(pointer: fine)").matches) return;
+    document.querySelector<HTMLTextAreaElement>(".code-conversation .pc-composer textarea")?.focus();
+  }, [gateUp]);
 
   const newConversation = useCallback(() => {
     const next = { sessionId: newId(), runId: "" };
@@ -991,6 +1208,8 @@ export function CodeWorkspace() {
   );
   useEffect(() => {
     const keydown = (event: KeyboardEvent) => {
+      // Nothing behind the readiness gate acts, shortcuts included (appShortcut).
+      if (gateUpRef.current) return;
       // One Escape closes one layer: a dialog or kit drawer above the panes owns it.
       const target = escapeTarget({
         key: event.key,
@@ -1006,14 +1225,14 @@ export function CodeWorkspace() {
         document.querySelector<HTMLButtonElement>(".code-mobile-nav")?.focus();
         return;
       }
-      if (!(event.metaKey || event.ctrlKey)) return;
-      if (event.key.toLowerCase() === "k") {
+      const shortcut = appShortcut(event, gateUpRef.current);
+      if (shortcut === "search") {
         event.preventDefault();
         setPanelOpen(false);
         setSidebarOpen(true);
         window.setTimeout(() => searchInput.current?.focus(), 0);
       }
-      if (event.key.toLowerCase() === "n" && event.shiftKey) {
+      if (shortcut === "new-conversation") {
         event.preventDefault();
         newConversation();
       }
@@ -1080,10 +1299,47 @@ export function CodeWorkspace() {
   // entities without the agent start no agent run (`agent: "not_addressed"`: the gateway recorded the
   // person's turn, `turn` below, which the mentions repeat); with the agent, the gateway tells it the
   // mentioned entities answer for themselves (it may say nothing: no bubble shows).
-  async function startTurn(text: string, signal?: AbortSignal, mentions: readonly ChatMentionSent[] = []): Promise<StartedTurn> {
+  async function startTurn(text: string, signal?: AbortSignal, mentions: readonly ChatMentionSent[] = [], from?: StartFrom): Promise<StartedTurn> {
     if (sendLock.current) throw new Error("A turn is already being submitted.");
     if (!connection.connected)
       throw new Error("Connect to your gateway first.");
+    // Before anything that depends on what the gateway has answered (operator 2026-12-12): a start
+    // asked while the workspace is not ready (a queued turn, the microphone, Run workflow) waits for
+    // a wait to end, or reads again what failed, then goes on with the render that ended it, and
+    // only where it was asked: never in another conversation (held_start.ts). Never "Choose a
+    // workflow first." for something that was still being read.
+    if (!from && readiness.state !== "ready" && readiness.state !== "signed-out") {
+      const asked: StartFrom = { sessionId: session.sessionId, runId: session.runId, identity, epoch: authEpoch.current, draft: draftRef.current };
+      const held = new AbortController();
+      const stop = () => held.abort();
+      if (signal?.aborted) held.abort();
+      signal?.addEventListener("abort", stop, { once: true });
+      setHeldStart(held);
+      let outcome: Awaited<ReturnType<typeof holdStart>>;
+      try {
+        outcome = await holdStart({
+          readiness,
+          waiter: readinessWaiter,
+          reread: () => retryReadiness(false),
+          from: asked,
+          now: () => ({ sessionId: sessionRef.current.sessionId, runId: sessionRef.current.runId, identity: identityRef.current, epoch: authEpoch.current }),
+          signal: held.signal,
+          timeoutMs: START_HOLD_MS,
+        });
+      } finally {
+        signal?.removeEventListener("abort", stop);
+        setHeldStart((current) => (current === held ? null : current));
+      }
+      if (outcome === "moved") {
+        if (text.trim()) setUnsent((list) => [...list, text.trim()]);
+        throw movedStart();
+      }
+      if (outcome === "go") return startTurnRef.current(text, signal, mentions, asked);
+    }
+    const notReady = turnNotReady(from ? readiness : readinessWaiter.current() ?? readiness);
+    if (notReady) throw new Error(notReady);
+    // What the message box held when this start was asked: only that is cleared once it goes.
+    const askedDraft = from?.draft ?? draftRef.current;
     if (selection === GATEWAY_DEFAULT && catalog.gatewayDefault.status === "unavailable")
       throw new Error(
         `Gateway default: ${catalog.gatewayDefault.reason}. Choose a workflow from the list.`,
@@ -1177,7 +1433,7 @@ export function CodeWorkspace() {
         pendingStop = rememberStopWhileStarting(startedSession, sentAt);
         if (!sameConversation()) return;
         setStopping({ pressId: pendingStop, runId: "", text: text.trim() });
-        setDraft("");
+        setDraft((current) => draftAfterStart(current, askedDraft));
       };
       const endStopping = () => setStopping((now) => (now?.pressId === pendingStop ? null : now));
       signal?.addEventListener("abort", onStop, { once: true });
@@ -1261,7 +1517,7 @@ export function CodeWorkspace() {
           setSession({ sessionId: startedSession, runId: started.runId });
           writeRoute(startedSession, started.runId);
         }
-        setDraft("");
+        setDraft((current) => draftAfterStart(current, askedDraft));
         setAttachments([]);
         uploads.clear();
         setInputsOpen(false);
@@ -1269,6 +1525,7 @@ export function CodeWorkspace() {
       }
       attachedRun = started.runId;
       startedRunInput.current = { runId: attachedRun, input };
+      startedRuns.current.add(attachedRun);
       // "@default" resolves at every start: refresh the label from each one.
       setResolvedNote({
         runId: attachedRun,
@@ -1291,7 +1548,7 @@ export function CodeWorkspace() {
       ]);
       setSession({ sessionId: startedSession, runId: result.run_id });
       writeRoute(startedSession, result.run_id);
-      setDraft("");
+      setDraft((current) => draftAfterStart(current, askedDraft));
       setAttachments([]);
       uploads.clear();
       setInputsOpen(false);
@@ -1451,11 +1708,17 @@ export function CodeWorkspace() {
       setDraft(message);
       return;
     }
+    const askedBy = identityRef.current;
+    const askedEpoch = authEpoch.current;
     try {
       await send(message);
     } catch (e) {
+      if (isMovedStart(e)) return;
+      // Another account (or sign-in) now: the words are not put back and nothing is said.
+      if (identityRef.current !== askedBy || authEpoch.current !== askedEpoch) return;
       setDraft(message);
-      setError(formatError(e));
+      // Cancel or Stop is the person's choice, not an error: the words go back in the box, quietly.
+      if (!(e instanceof DOMException && e.name === "AbortError")) setError(formatError(e));
     }
   }
 
@@ -1521,7 +1784,21 @@ export function CodeWorkspace() {
   /** A message from the composer or the microphone: starts a turn, or steers / queues a busy run.
    * The `@` names picked with it (`mentions`) are asked once the message is in: right after its
    * turn started or its guidance was accepted; a queued message carries them to its turn. */
+  // A held start the person moved away from is not sent anywhere: the notice says so and quotes it
+  // (held_start.ts); the composer and the microphone show no error for it.
   async function send(text: string, opts?: { signal?: AbortSignal; mentions?: readonly ChatMentionSent[] }) {
+    const askedBy = identityRef.current;
+    const askedEpoch = authEpoch.current;
+    try {
+      await sendMessage(text, opts);
+    } catch (reason) {
+      if (isMovedStart(reason)) return;
+      // Signed out (or in as someone else) while it waited: nothing of it reaches the next account.
+      if (identityRef.current !== askedBy || authEpoch.current !== askedEpoch) return;
+      throw reason;
+    }
+  }
+  async function sendMessage(text: string, opts?: { signal?: AbortSignal; mentions?: readonly ChatMentionSent[] }) {
     const mentions = opts?.mentions ?? [];
     const sessionId = session.sessionId;
     setMentionStatus(null);
@@ -1615,6 +1892,11 @@ export function CodeWorkspace() {
   async function cancelCurrentRun(): Promise<void> {
     // A start in flight has no run to cancel yet: WorkflowChat aborted the send's signal, and
     // startTurn stops the run the gateway returns (never a cancel of the previous run).
+    // Stop on a start that waits for the workspace cancels that start (the same as the note's Cancel).
+    if (heldStartRef.current) {
+      heldStartRef.current.abort();
+      return;
+    }
     if (sendLock.current) return;
     const sid = session.sessionId;
     const rid = session.runId;
@@ -2096,11 +2378,11 @@ export function CodeWorkspace() {
     <div
       className={`code-app${sidebarOpen ? " code-app--nav-open" : ""}`}
     >
-      <a className="code-skip-link" href="#code-conversation">
+      <a className="code-skip-link" href="#code-conversation" {...behindGate}>
         Skip to conversation
       </a>
       {/* Kit gap K1 (ui-primitives 0036): AfAppShell cannot host this full-height sidebar beside the header, nor the one-row landscape chrome. */}
-      <SidebarDrawer isDrawer={panesAreDrawers} open={sidebarOpen}>
+      <SidebarDrawer isDrawer={panesAreDrawers} open={sidebarOpen} inert={gateUp}>
         <div className="code-brand">
           <span className="code-brand-mark" aria-hidden="true">
             a<span>c</span>
@@ -2236,11 +2518,12 @@ export function CodeWorkspace() {
       {sidebarOpen ? (
         <button
           className="code-nav-scrim"
+          {...behindGate}
           aria-label="Close conversation navigation"
           onClick={() => setSidebarOpen(false)}
         />
       ) : null}
-      <div className="code-main-shell">
+      <div className="code-main-shell" {...behindGate}>
         <header className="code-topbar">
           <button
             className="code-mobile-nav code-icon-button"
@@ -2414,6 +2697,24 @@ export function CodeWorkspace() {
                 AbstractGateway is paused — your message waits until it is resumed
               </div>
             ) : null}
+            {unsent.map((text, index) => (
+              <div className="code-notice code-unsent" role="status" data-field="unsent" key={`${index}:${text.slice(0, 20)}`}>
+                <span>{movedNotice(text)}</span>
+                <button type="button" onClick={() => void copy_text(text)}>Copy</button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setDraft((current) => (current.trim() ? `${current}\n${text}` : text));
+                    setUnsent((list) => list.filter((_, at) => at !== index));
+                  }}
+                >
+                  Put in the message box
+                </button>
+                <button aria-label="Dismiss" onClick={() => setUnsent((list) => list.filter((_, at) => at !== index))}>
+                  <Icon name="x" size={13} />
+                </button>
+              </div>
+            ))}
             {notice ? (
               <div className="code-notice" role="status">
                 {notice}
@@ -2527,13 +2828,13 @@ export function CodeWorkspace() {
               mentionSessionKey={`${identity}:${session.sessionId}`}
               mentionsUnavailable={mentionsOff === identity ? MENTIONS_UNAVAILABLE : null}
               mentionStatus={mentionStatus?.sessionId === session.sessionId ? mentionStatus.text : null}
-              busy={locked && !stoppingStart}
-              busyLabel={sending ? "Starting…" : paused ? "Paused" : "Working…"}
+              busy={controls.busy}
+              busyLabel={controls.busyLabel}
               working={working}
               workingLabel={sending ? "Starting" : "Working"}
-              steer={steer}
+              steer={controls.steer ? steer : undefined}
               toolbar={messages.length ? { exportTranscript: { filename: "conversation.md" } } : undefined}
-              onCancel={cancelCurrentRun}
+              onCancel={controls.stop ? cancelCurrentRun : undefined}
               stopState={snapshot.stop ?? null}
               disabled={!connection.connected}
               blockedNotice={restore.readOnlyNotice || liveConnectionNotice({ runId: session.runId, status: snapshot.status, unreachable: snapshot.unreachable }) || undefined}
@@ -2554,17 +2855,29 @@ export function CodeWorkspace() {
                 active ? null : (
                   <EmptyConversation
                     workflow={workflow}
-                    loading={catalog.loading || schemaLoading}
+                    loading={catalog.loading || schemaLoading || Boolean(hold)}
                     onSuggestion={setDraft}
                     onInputs={() => setInputsOpen(true)}
                     isAgent={chatReady}
                     onRun={() => act(() => startTurn(draft))}
                     connected={connection.connected}
+                    listed={choices.length > 0}
                   />
                 )
               }
               composerExtras={
                 <>
+                  {/* A wait after the first readiness: Send waits with it, typing goes on. */}
+                  {hold || heldStart ? (
+                    <span className="code-composer-wait" role="status">
+                      {!hold?.failed || readinessGate.attempting ? <span className="code-loading-spinner" aria-hidden="true" /> : null}
+                      {hold ? hold.text : "Waiting for the workspace…"}
+                      {hold?.retry && !heldStart ? (
+                        <button type="button" onClick={readinessGate.retryNow} aria-disabled={readinessGate.attempting || undefined}>Retry</button>
+                      ) : null}
+                      {heldStart ? <button type="button" onClick={() => heldStart.abort()}>Cancel</button> : null}
+                    </span>
+                  ) : null}
                   {!avatarMode && <span
                     className="code-composer-workspace"
                     title={
@@ -2706,6 +3019,25 @@ export function CodeWorkspace() {
         connected={connection.connected}
         onChanged={bumpDefaultWorkspaces}
       />
+      {/* Last: the gate makes everything above inert while it shows; it steps aside for the
+          connection dialog (opened from it), which has its own focus. */}
+      {readinessGate.view && !connection.modalOpen ? (
+        <ReadinessGate
+          view={readinessGate.view}
+          slow={readinessGate.slow}
+          attempting={readinessGate.attempting}
+          onRetry={readinessGate.retryNow}
+          onConnection={connection.openModal}
+          onDisconnect={() => void connection.signOut()}
+          onContinue={() => {
+            readinessGate.dismiss();
+            // A read not answered yet now counts as a failed one (use_workspace_catalog.ts settleNow).
+            catalog.settleNow();
+          }}
+          onNewConversation={newConversation}
+          signInAgain={appSignIn.signInRequired ? () => signInAgainNow() : undefined}
+        />
+      ) : null}
     </div>
   );
 }
@@ -2718,6 +3050,7 @@ function EmptyConversation({
   isAgent,
   onRun,
   connected,
+  listed,
 }: {
   workflow: WorkflowDefinition | null;
   loading: boolean;
@@ -2726,6 +3059,8 @@ function EmptyConversation({
   isAgent: boolean;
   onRun: () => void;
   connected: boolean;
+  /** The gateway lists workflows for this app (none of them resolved: no default, no choice). */
+  listed: boolean;
 }) {
   return (
     <div className="code-welcome">
@@ -2809,6 +3144,8 @@ function EmptyConversation({
           <>
             Using <strong>{workflow.name}</strong> · Choose another in Agent
           </>
+        ) : connected && listed ? (
+          "The gateway lists workflows but none is its default: choose one in Agent."
         ) : connected ? (
           "Register a workflow with AbstractGateway to get started."
         ) : (

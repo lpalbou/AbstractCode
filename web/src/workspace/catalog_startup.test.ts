@@ -109,7 +109,9 @@ const START_SET: Array<[string, unknown]> = [
   ["discovery/tools", TOOLS],
   ["workflow-catalog?scope=tenant", { items: [] }],
   ["config/capability-defaults", {}],
-  ["bundles?executable_for=abstractcode.agent.v1", { items: [], interface: "abstractcode.agent.v1", filtered: true }],
+  // With the `executable_for` echo the kit requires: without it the picker is in its error state
+  // (review 2026-12-12, 7.ii).
+  ["bundles?executable_for=abstractcode.agent.v1", { items: [], executable_for: "abstractcode.agent.v1" }],
 ];
 
 // Stable, as app.tsx's (a useCallback): a new one each render would re-run the catalog's refresh.
@@ -183,6 +185,7 @@ describe("the catalog shows each part as its answers land", () => {
     expect(view.catalog.loading).toBe(false);
     expect(view.catalog.workflows.length).toBeGreaterThan(0);
     expect(view.catalog.errors).toEqual([]);
+    // The workflows show once all seven reads of the start set have settled (review round 6).
     expect(answeredAt).toEqual({ conversations: 1, automations: 2, archived: 3, workflows: 9 });
   });
 
@@ -292,4 +295,184 @@ describe("the events catch-up does not read the conversation list again", () => 
     await step({ cursor: 31 });
     expect(refresh).toHaveBeenCalledTimes(2);
   });
+});
+
+// The readiness gate (operator 2026-12-12, workspace_readiness.ts): the catalog says whose start set is
+// on screen and which part a turn cannot go without is missing; a refresh that fails keeps the answers.
+describe("the start set the readiness gate reads", () => {
+  const loadAll = async (overrides: Record<string, unknown> = {}) => {
+    await release("discovery/capabilities", {});
+    for (const [path, body] of START_SET) {
+      const failure = overrides[path];
+      await release(path, failure ?? body, Boolean(failure));
+    }
+  };
+  const fail = (status: number) => Object.assign(new Error(`HTTP ${status}`), { status });
+
+  it("is nobody's until all seven reads have settled; Continue anyway counts one not answered as failed, and its late answer is applied (round 6)", async () => {
+    const view = mountCatalog();
+    await settle();
+    // The operator's moment: the gateway default not answered, no workflow, no policy.
+    expect(view.catalog.startSet).toEqual({ for: "", missing: [], unread: [], refused: [] });
+    expect([view.catalog.gatewayDefault.status, view.catalog.workflows.length, view.catalog.policy]).toEqual(["loading", 0, null]);
+    await release("discovery/capabilities", {});
+    for (const [path, body] of START_SET.filter(([path]) => path !== "workflow-catalog?scope=tenant")) await release(path, body);
+    expect(view.catalog.startSet.for).toBe("");
+    // Continue anyway: the shared list, not answered, counts as a failed read (for want of an answer).
+    view.catalog.settleNow();
+    await settle();
+    expect(view.catalog.startSet).toEqual({ for: "default:admin", missing: [], unread: ["Shared workflows: The gateway has not answered yet."], refused: [] });
+    // It answers later: applied as it lands.
+    await release("workflow-catalog?scope=tenant", { items: [] });
+    expect(view.catalog.startSet).toEqual({ for: "default:admin", missing: [], unread: [], refused: [] });
+  });
+
+
+
+  it("a first load without the policy, the workflows or the tools names them; other failures do not", async () => {
+    const view = mountCatalog();
+    await settle();
+    await loadAll({ "workspace/policy": fail(503), "config/capability-defaults": fail(500), "workflow-catalog?scope=tenant": fail(404) });
+    expect(view.catalog.startSet).toEqual({ for: "default:admin", missing: ["Workspace policy: HTTP 503"], unread: [], refused: [] });
+    expect(view.catalog.errors).toContain("Gateway defaults: HTTP 500");
+  });
+
+  it("a background refresh that fails keeps the workflows, the policy and the tools on screen", async () => {
+    const view = mountCatalog();
+    await settle();
+    await loadAll();
+    const before = { workflows: view.catalog.workflows, policy: view.catalog.policy, tools: view.catalog.toolCatalog, gatewayDefault: view.catalog.gatewayDefault };
+    expect(before.policy).not.toBeNull();
+    void view.catalog.refresh();
+    await settle();
+    // While it is read again, the start set stays this identity's: no gate over the page.
+    expect([view.catalog.loading, view.catalog.startSet.for]).toEqual([true, "default:admin"]);
+    await loadAll({ "bundles?all_versions=true&include_drafts=false": fail(502), "workspace/policy": fail(502), "discovery/tools": fail(502) });
+    expect(view.catalog.startSet).toEqual({ for: "default:admin", missing: [], unread: [], refused: [] });
+    expect(view.catalog.workflows).toBe(before.workflows);
+    expect(view.catalog.gatewayDefault).toBe(before.gatewayDefault);
+    expect(view.catalog.policy).toBe(before.policy);
+    expect(view.catalog.toolCatalog).toBe(before.tools);
+    // The failures are still said.
+    expect(view.catalog.errors).toEqual(["Workflows: HTTP 502", "Workspace policy: HTTP 502", "Tools: HTTP 502"]);
+  });
+
+  it("a part missing since the first load stays missing until a refresh brings it", async () => {
+    const view = mountCatalog();
+    await settle();
+    await loadAll({ "discovery/tools": fail(500) });
+    expect(view.catalog.startSet.missing).toEqual(["Tools: HTTP 500"]);
+    void view.catalog.refresh();
+    await settle();
+    await loadAll({ "discovery/tools": fail(500) });
+    expect(view.catalog.startSet.missing).toEqual(["Tools: HTTP 500"]);
+    void view.catalog.refresh();
+    await settle();
+    await loadAll();
+    expect(view.catalog.startSet).toEqual({ for: "default:admin", missing: [], unread: [], refused: [] });
+    expect(view.catalog.toolCatalog.length).toBeGreaterThan(0);
+  });
+
+  it("a refusal (401, 403) in a later refresh is an answer: it replaces what was shown (review 9)", async () => {
+    const view = mountCatalog();
+    await settle();
+    await loadAll();
+    void view.catalog.refresh();
+    await settle();
+    await loadAll({ "workspace/policy": fail(403), "discovery/tools": fail(401) });
+    expect(view.catalog.policy).toBeNull();
+    expect(view.catalog.toolCatalog).toEqual([]);
+    expect(view.catalog.startSet.missing).toEqual(["Workspace policy: HTTP 403", "Tools: HTTP 401"]);
+  });
+
+  it("a policy answered as null is the missing policy (review 10, A8)", async () => {
+    const view = mountCatalog();
+    await settle();
+    await release("discovery/capabilities", {});
+    for (const [path, body] of START_SET) await release(path, path === "workspace/policy" ? null : body);
+    expect(view.catalog.policy).toBeNull();
+    expect(view.catalog.startSet.missing).toEqual(["Workspace policy: the gateway answered without a workspace policy"]);
+  });
+
+  it("this app's workflow list: kept over a refresh that got no answer, so the person's choice stays found (A2)", async () => {
+    const view = mountCatalog();
+    await settle();
+    await loadAll();
+    const shown = view.catalog.executable.data;
+    expect(view.catalog.executable.status).toBe("ready");
+    expect(shown).not.toBeNull();
+    void view.catalog.refresh();
+    await settle();
+    await loadAll({ "bundles?executable_for=abstractcode.agent.v1": fail(502) });
+    expect(view.catalog.executable.status).toBe("ready");
+    expect(view.catalog.executable.data).toEqual(shown);
+    expect(view.catalog.startSet.unread).toEqual([]);
+    expect(view.catalog.errors).toContain("Workflows for this app: HTTP 502");
+    // A refusal replaces it.
+    void view.catalog.refresh();
+    await settle();
+    await loadAll({ "bundles?executable_for=abstractcode.agent.v1": fail(403) });
+    expect(view.catalog.executable).toMatchObject({ status: "error", data: null });
+  });
+
+  it("lists that could name a person's choice and got no answer are said as unread; a refusal is not (A1)", async () => {
+    const view = mountCatalog();
+    await settle();
+    await loadAll({ "bundles?executable_for=abstractcode.agent.v1": fail(502), "workflow-catalog?scope=tenant": fail(504) });
+    expect(view.catalog.startSet.unread).toEqual(["Workflows for this app: HTTP 502", "Shared workflows: HTTP 504"]);
+    void view.catalog.refresh();
+    await settle();
+    await loadAll({ "bundles?executable_for=abstractcode.agent.v1": fail(404), "workflow-catalog?scope=tenant": fail(403) });
+    expect(view.catalog.startSet.unread).toEqual([]);
+  });
+
+  it("a slow read is not cut: the start set lands when its last answer does (review round 2, B6)", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const view = mountCatalog();
+    await settle();
+    await release("discovery/capabilities", {});
+    for (const [path, body] of START_SET.filter(([path]) => path !== "workspace/policy")) await release(path, body);
+    await vi.advanceTimersByTimeAsync(60_000);
+    await settle();
+    expect(view.catalog.startSet.for).toBe("");
+    // Not asked again either.
+    expect(net.log.filter((path) => path.endsWith("workspace/policy"))).toHaveLength(1);
+    await release("workspace/policy", { max_attachment_bytes: 1000 });
+    expect(view.catalog.startSet).toEqual({ for: "default:admin", missing: [], unread: [], refused: [] });
+  });
+
+  it("a refusal is said as one (not asked again by itself); a 5xx is not", async () => {
+    const view = mountCatalog();
+    await settle();
+    await loadAll({ "workspace/policy": fail(403), "bundles?all_versions=true&include_drafts=false": fail(502) });
+    expect(view.catalog.startSet.missing).toEqual(["Workflows: HTTP 502", "Workspace policy: HTTP 403"]);
+    expect(view.catalog.startSet.refused).toEqual(["Workspace policy: HTTP 403"]);
+  });
+
+  it("a retry reads again only what failed: not the whole start set, not the conversation list (B5)", async () => {
+    const view = mountCatalog();
+    await settle();
+    await release(RUNS, runsPage);
+    await loadAll({ "workspace/policy": fail(403), "discovery/tools": fail(502) });
+    expect(view.catalog.startSet.missing).toEqual(["Workspace policy: HTTP 403", "Tools: HTTP 502"]);
+    net.log = [];
+    // The automatic one: only what failed for want of an answer.
+    const automatic = view.catalog.retryStartSet(true);
+    await settle();
+    expect(net.log).toEqual(["api/gateway/discovery/tools"]);
+    await release("discovery/tools", TOOLS);
+    await automatic;
+    expect(view.catalog.startSet.missing).toEqual(["Workspace policy: HTTP 403"]);
+    expect(view.catalog.toolCatalog.length).toBeGreaterThan(0);
+    // The person's: the refusal too.
+    net.log = [];
+    const person = view.catalog.retryStartSet(false);
+    await settle();
+    expect(net.log).toEqual(["api/gateway/workspace/policy"]);
+    await release("workspace/policy", { max_attachment_bytes: 1000 });
+    await person;
+    expect(view.catalog.startSet).toEqual({ for: "default:admin", missing: [], unread: [], refused: [] });
+    expect(view.catalog.policy).not.toBeNull();
+  });
+
 });

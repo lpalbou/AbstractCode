@@ -7,6 +7,70 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [web 0.17.0] - 2026-12-12
+
+- AbstractCode waits until it is ready before it lets you write. Right after an update or a sign-in,
+  a message sent before the gateway had answered with your workflows, tools and workspace policy was
+  refused with "Could not send this message: Choose a workflow first.", although the gateway has a
+  default agent and Try again worked a moment later. Now a window with a spinning ring says what the
+  app is reading from the gateway (your workflows, tools and workspace policy, your account's default
+  workflow for a new conversation, the conversation you opened and its workflow's inputs), over the
+  blurred page, and nothing behind it can be typed into, sent or reached with a shortcut until it is
+  done. It covers the first load after each sign-in; a refresh of the lists never brings it back.
+- When the gateway is slow, the window says "The gateway is taking longer than usual to answer."
+  after five seconds and offers **Retry**, **Connection settings** and **Disconnect**, and
+  **New conversation** when it is waiting for the conversation you opened. After 20 seconds without
+  an answer it says the gateway has not answered yet and also offers **Continue anyway**; the read is
+  not cut, and the app goes on as soon as the answer comes.
+- The window closes once all its reads have answered or failed (they come within about half a second
+  of each other). When one a message cannot go without fails (your workflows, the workspace policy,
+  your tools when you have tool choices, or the list your workflow is in), the window says which, in
+  the gateway's words. An error for want of an answer (the gateway's own trouble, or no connection) is asked again by itself
+  after 2, 4 and 8 seconds, then every 15 seconds, only for the part that failed and never while the
+  tab is hidden; a refusal (for example 403 or 404) is asked again only when you press **Retry**.
+  **Retry** asks at once, without reloading the page.
+- **Continue anyway** closes the window until you sign in again, whatever it was waiting for. The app
+  stays usable; if something a message needs is still missing, **Send** waits and the message box
+  says what, with **Retry** for an error or for a read that has gone 20 seconds without an answer.
+- The other reads (capabilities, model defaults, shared workflows, this app's workflow list) do not
+  hold the window when they fail, and after **Continue anyway** a read that has not answered counts
+  as failed: a message then goes as it would after that failure (for example without live replies
+  when the capabilities could not be read, even with **Stream replies** on). The workflow a message
+  must use is never replaced by the gateway default because its list got no answer: the window, or
+  later the message box, says which workflow could not be found.
+- Later short waits (another conversation's last turn, another workflow's inputs) no longer show a
+  red error when you press Enter: **Send** waits, with a small ring and what is being read next to
+  the message box, and you can keep typing. A message started while the app waits (a queued turn,
+  the microphone, Run workflow) is sent only in the conversation it was written in: if you opened
+  another one meanwhile, it is not sent, and a note quotes the whole message and stays until you
+  dismiss it or sign out, with **Copy** and **Put in the message box**. **Stop** or the note's
+  **Cancel** cancels such a message while it waits and puts its words back in the message box,
+  without an error; signing out cancels it and keeps nothing of it. Text you type while it waits
+  stays in the box when it goes.
+- A message goes to the workflow you chose. Your account's default workflow is found even when the
+  gateway's list of this app's workflows does not answer; if your choice could only be found in a
+  list that did not answer, the window says so instead of sending to the gateway default. A saved
+  workflow the gateway no longer lists falls back to your default at once, a conversation you
+  reopen continues with its own workflow from its first message, and the workflow saved in this
+  browser keeps applying while its move to your account has not been accepted (if the gateway then
+  refuses it, the page stops using it at once, as the stored choice does).
+- An opened conversation no longer waits for your account's default workflow, which only chooses
+  the workflow of a new conversation.
+- Tools that cannot be read stop a message only when you have tool choices of your own; the window
+  then says why.
+- When the gateway lists workflows but none is its default, the page says so and asks you to choose
+  one in Agent, instead of "Register a workflow with AbstractGateway to get started."
+- A refresh of the lists that gets no answer (for example while the gateway restarts) keeps your
+  workflows, this app's workflow list, your workspace policy and your tools on screen, and your
+  chosen workflow with them; before, the next message could go to another workflow or be refused
+  with "Workspace policy is unavailable". A refusal (401, 403) is not kept over.
+- Reloading on a finished conversation reads the gateway's workflows, tools and policy once
+  instead of twice. A run you start still refreshes the lists when it ends, however fast it was.
+- When the window closes, the message box has the focus (not on touch screens, where it would open
+  the keyboard).
+- CI has a separate job that runs the readiness gate's browser test (`web/e2e/readiness_gate.spec.ts`)
+  after the web build.
+
 ## [web 0.16.6] - 2026-12-09
 
 - The sidebar's **New conversation** row is its title alone, one line high: no "Ready when you

@@ -37,7 +37,8 @@ describe("a send with picked names", () => {
     expect(app.match(/mentionRepeatOf\(\{ steered: guided \}\)/g)?.length).toBe(2);
   });
   it("the names ride the turn's start (AbstractGateway c26d38a2): the agent is told the entities answer for themselves", () => {
-    expect(app).toContain("async function startTurn(text: string, signal?: AbortSignal, mentions: readonly ChatMentionSent[] = []): Promise<StartedTurn> {");
+    // (`from`: where a start that waited for the workspace was asked; it goes on only there: held_start.ts)
+    expect(app).toContain("async function startTurn(text: string, signal?: AbortSignal, mentions: readonly ChatMentionSent[] = [], from?: StartFrom): Promise<StartedTurn> {");
     expect(app).toMatch(/const body = startRunBody\(\{\s*selection,\s*workflow,\s*sessionId: startedSession,\s*input,\s*mentions: startRunMentions\(mentions\),\s*\}\);/);
   });
   it("each mention is one POST to the session's mentions route", () => {

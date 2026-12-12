@@ -2507,6 +2507,40 @@ select option {
 }
 @media (prefers-reduced-motion: reduce) { .code-loading-spinner { animation: none; } }
 
+/* The readiness gate (readiness_gate.tsx): the kit's modal backdrop (blur) and dialog, with the
+   gateway console's loading ring (a border ring, accent on top, 0.8 s a turn). */
+/* Above the kit's modals (950), which are portaled to <body> outside what the gate makes inert;
+   below the connection dialog (1000), which the gate opens. */
+.code-ready-gate { z-index: calc(var(--z-modal, 950) + 40); }
+.code-ready-gate .code-ready-gate__dialog { width: min(440px, calc(100vw - 32px)); }
+.code-ready-gate__body {
+  display: flex; flex-direction: column; align-items: center; gap: 10px;
+  padding: 28px 24px 24px; text-align: center;
+}
+.code-ready-gate__body p { margin: 0; color: var(--text-secondary); line-height: 1.5; }
+.code-ready-gate__title { margin: 4px 0 0; font-size: 1.05rem; font-weight: 600; color: var(--text-primary); }
+.code-ready-gate__ring {
+  width: 30px; height: 30px; flex: none; box-sizing: border-box;
+  border: 3px solid var(--ui-border-2); border-top-color: var(--accent); border-radius: 50%;
+  animation: code-progress-spin .8s linear infinite;
+}
+.code-ready-gate__icon { color: var(--warning, #f59e0b); display: inline-flex; }
+.code-ready-gate__slow { margin-top: 6px !important; }
+.code-ready-gate__problems { margin: 6px 0 0; padding: 0; list-style: none; color: var(--text-primary); text-align: left; overflow-wrap: anywhere; }
+.code-ready-gate__problems li + li { margin-top: 4px; }
+.code-ready-gate__actions { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; margin-top: 10px; }
+.code-ready-gate__actions button {
+  padding: 6px 12px; border-radius: var(--radius-md, 8px); border: 1px solid var(--ui-border-2);
+  background: transparent; color: var(--text-primary); font: inherit; cursor: pointer;
+}
+.code-ready-gate__actions .code-ready-gate__primary { background: var(--accent); border-color: var(--accent); color: var(--text-on-accent, #fff); }
+.code-ready-gate__actions button:disabled { opacity: .6; cursor: progress; }
+.code-ready-gate__actions button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+@media (prefers-reduced-motion: reduce) { .code-ready-gate__ring { animation: none; } }
+/* A wait after the first readiness (composerHold): next to the composer, Send waits with it. */
+.code-composer-wait { display: inline-flex; align-items: center; gap: 6px; color: var(--text-secondary); font-size: var(--font-size-sm, 0.85rem); }
+.code-ready-gate__actions button[aria-disabled="true"] { opacity: .6; cursor: progress; }
+
 /* Give automation turns the same available width as conversation turns. */
 .code-auto-main-body .af-auto-turn,
 .code-auto-main-body .af-auto .pc-chat-item {
