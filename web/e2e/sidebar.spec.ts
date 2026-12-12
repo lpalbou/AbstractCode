@@ -192,8 +192,9 @@ test.describe("AbstractCode sidebar", () => {
       });
       expect(g.headers, `${width}`).toHaveLength(2);
       for (const h of g.headers) {
-        // Operator 2026-11-08 (sidebar design pass): a light label row, no raised band.
-        expect(h.background, `${width} header background`).toBe("rgba(0, 0, 0, 0)");
+        // Operator 2026-12-12: the band on the raised surface (ui-surface-2) is back, brighter than the
+        // rows under it (web 0.15.13 had made it a transparent label row). first_load.spec.ts measures it.
+        expect(h.background, `${width} header background`).toBe(g.newChat);
         expect(h.height, `${width} header height`).toBeGreaterThanOrEqual(44);
         expect(h.expanded).toBe("true");
         expect(h.chevronFirst).toBe(true);

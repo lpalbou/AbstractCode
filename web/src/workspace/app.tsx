@@ -108,7 +108,7 @@ import {
   useAutomations,
   type AutomationHost,
 } from "./automations_view";
-import { needsYou, newResults, useMeEvents } from "./me_events";
+import { listsStaleAtFollow, needsYou, newResults, useEventsHead, useMeEvents } from "./me_events";
 import {
   readPreferences,
   writePreferences,
@@ -165,6 +165,8 @@ import { appSignInHolds, appSignInState, restorePageLocation, setAppSignInGuards
 import { appShortcut, turnWorkflowChoice, choicesForSelection, composerControls, composerHold, listsAfterRunEnd, pendingConversationChoice, selectionForTurn, turnNotReady, unresolvedChoice, workspaceReadiness, type Readiness } from "./workspace_readiness";
 import { draftAfterStart, holdStart, isMovedStart, movedNotice, movedStart, type StartFrom } from "./held_start";
 import { ReadinessGate, useReadinessGate } from "./readiness_gate";
+import { backgroundOwner, backgroundReadsAllowed } from "./background_reads";
+import { coveringReadClient, shownUnread } from "./read_marks";
 import { createWaiter } from "./readiness_waiter";
 import { transientFailure } from "./deadline";
 
@@ -190,6 +192,9 @@ function ConversationAvatar({ voice, active, pending, failed, paused }: { voice:
   return <ActivityAvatar design="watch-hover" size={320} pose={voice.voice_ptt_recording ? "listening" : voice.tts_speaking ? "speaking" : paused || pending ? "waiting" : active ? "thinking" : failed ? "error" : "ready"} level={voice.voice_ptt_recording ? microphone : 0} label="Your assistant" />;
 }
 
+/** No run covered by a read of the read marks yet. */
+const NO_RUNS: ReadonlySet<string> = new Set();
+
 /** How long a start made during a wait (after the first readiness) waits for it to end. */
 const START_HOLD_MS = 25_000;
 
@@ -212,12 +217,32 @@ export function CodeWorkspace() {
     if (appSignInHolds()) return;
     void connection.refresh();
   }, [connection.refresh]);
-  const catalog = useWorkspaceCatalog(identity, onAuthError);
+  // The reads nothing on screen waits for (the event stream's catch-up, the read marks, the archived
+  // count, the voice defaults) start once this sign-in's workspace is ready, or its gate was closed
+  // or failed (set below, where the readiness is known): sent earlier, they took the browser's six
+  // connections to the gateway before the start set, the automation list and the workflow's
+  // inputs, and each of those waited a whole answer more (background_reads.ts).
+  const [backgroundFor, setBackgroundFor] = useState("");
+  const background = Boolean(identity) && backgroundFor === identity;
+  // The event stream's head, read before the lists (declared before the catalog, so it is asked
+  // first): when the stream follows, the lists are read again only if it went past it (me_events.ts).
+  const eventsHead = useEventsHead(identity, connection.connected);
+  const catalog = useWorkspaceCatalog(identity, onAuthError, background);
   // Rename (backlog 1343): which row is being renamed, and the refusal shown under it.
   const renaming = useConversationRename(identity, catalog.renameSession);
   const readScope = sessionReadScope(connection.status);
-  const observedReceipts = useMemo(() => Object.values(catalog.sessionActivity || {}).flatMap((a) => a.content), [catalog.sessionActivity]);
-  const readClient = useMemo(() => createSessionReadClient((path, init) => fetch(path, { ...init, credentials: "same-origin", headers: { ...init?.headers, ...csrfHeaders() } })), [identity]);
+  const observedReceipts = useMemo(() => (background ? Object.values(catalog.sessionActivity || {}).flatMap((a) => a.content) : []), [catalog.sessionActivity, background]);
+  // The runs a landed read of the read marks covered: a card's unread dot waits for one (read_marks.ts).
+  const [readsCovered, setReadsCovered] = useState<{ identity: string; runs: ReadonlySet<string> }>({ identity: "", runs: new Set() });
+  const readClient = useMemo(
+    () =>
+      coveringReadClient(
+        createSessionReadClient((path, init) => fetch(path, { ...init, credentials: "same-origin", headers: { ...init?.headers, ...csrfHeaders() } })),
+        (runs) => setReadsCovered({ identity, runs }),
+      ),
+    [identity],
+  );
+  const coveredRuns = readsCovered.identity === identity ? readsCovered.runs : NO_RUNS;
   const sessionReads = useSessionReads(readScope, observedReceipts, readClient);
   const [appearance, setAppearance] = useAppearanceSettings("abstractcode", {
     defaults: { theme: "observer-night" },
@@ -424,6 +449,14 @@ export function CodeWorkspace() {
   // drawer, independently of the current workspace panel.
   const [railPanel, setRailPanel] = useState<CodePanel | null>(null);
   const [docsOpen, setDocsOpen] = useState(false);
+  // The Docs assistant is mounted once it has been opened (then kept): mounted closed, it read the
+  // gateway's voice defaults during the first load, a connection taken from the reads the page
+  // waits for (background_reads.ts).
+  const [docsOpened, setDocsOpened] = useState(false);
+  const docsUsed = docsOpen || docsOpened;
+  useEffect(() => {
+    if (docsOpen) setDocsOpened(true);
+  }, [docsOpen]);
   const railOverlay = useAfMedia(AF_MEDIA.md);
   // A phone always starts with the content visible: becoming an overlay folds the panel away.
   useEffect(() => {
@@ -456,14 +489,15 @@ export function CodeWorkspace() {
   // Automations: the sidebar section and, for the selected one, the main view.
   const automationsAvailable = automationsAvailability(catalog.capabilities);
   // The person's event stream (backlog 1047): the badge and the list refresh follow it.
-  const meEvents = useMeEvents(identity, connection.connected);
+  const meEvents = useMeEvents(identity, connection.connected && background);
   const eventsFollowing = meEvents.state === "following";
   const refreshOnEvents = useCallback(() => { void catalog.refreshSessions(); void sessionReads.refresh(); }, [catalog.refreshSessions, sessionReads.refresh]);
-  useRefreshOnEvents(identity, meEvents.fold.cursor, eventsFollowing, refreshOnEvents);
+  const staleAtFollow = listsStaleAtFollow(eventsHead, meEvents.fold.cursor);
+  useRefreshOnEvents(identity, meEvents.fold.cursor, eventsFollowing, refreshOnEvents, staleAtFollow);
   const { ctl: automations, state: automationsState, nowMs: automationNowMs } = useAutomations(
     identity,
     connection.connected && automationsAvailable.available,
-    { following: eventsFollowing, epoch: meEvents.fold.automationEpoch },
+    { following: eventsFollowing, epoch: meEvents.fold.automationEpoch, staleAtFollow },
   );
   // The automations' `Archived · N` footer lists the archived ones once opened (the gateway lists them only when asked).
   useEffect(() => {
@@ -597,7 +631,7 @@ export function CodeWorkspace() {
     ...(streamNotes.scope === streamScope ? streamNotes.notes : []),
   ]);
   const voiceCapability = catalog.capabilities?.assistant?.voice || {};
-  const voiceDefaults = useVoiceDefaults(connection.connected ? fetchVoiceDefaults : null, identity);
+  const voiceDefaults = useVoiceDefaults(connection.connected && background ? fetchVoiceDefaults : null, identity);
   const voice = useWorkspaceVoice({
     scope: `${identity}:${session.sessionId}:${session.runId}:${automationView}`,
     runId: identity ? session.runId : "",
@@ -1124,6 +1158,11 @@ export function CodeWorkspace() {
     await Promise.race([Promise.all(reads), new Promise((resolve) => setTimeout(resolve, 25_000))]);
   };
   const readinessGate = useReadinessGate(readiness, identity, catalog.startSet.for, retryReadiness);
+  // The background reads (above) go once nothing is waited for: ready, failed, or the gate closed.
+  const backgroundNow = backgroundReadsAllowed({ identity, listed, readiness: readiness.state, gateShown: Boolean(readinessGate.view) });
+  useEffect(() => {
+    setBackgroundFor((previous) => backgroundOwner(previous, { identity, listed, allowed: backgroundNow }));
+  }, [backgroundNow, identity, listed]);
   // The latest startTurn (a start that waited goes on with the render that ended the wait).
   const startTurnRef = useRef(startTurn);
   startTurnRef.current = startTurn;
@@ -2448,7 +2487,7 @@ export function CodeWorkspace() {
               key={item.sessionId}
               item={item}
               activity={catalog.sessionActivity[item.sessionId]}
-              unread={Boolean(catalog.sessionActivity[item.sessionId] && catalog.sessionActivity[item.sessionId].content.some(sessionReads.isUnread))}
+              unread={Boolean(catalog.sessionActivity[item.sessionId] && catalog.sessionActivity[item.sessionId].content.some((receipt) => shownUnread(receipt, sessionReads.isUnread, coveredRuns)))}
               needsAttention={Boolean(catalog.sessionActivity[item.sessionId]?.needsAttention || Object.values(meEvents.fold.waits).includes(item.sessionId))}
               selected={item.sessionId === session.sessionId}
               onClick={() =>
@@ -2960,7 +2999,7 @@ export function CodeWorkspace() {
           </main>
           )}
           {railElement}
-          <CodeDocsAssistant key={identity || "signed-out"} connected={connection.connected} open={docsOpen} onClose={() => setDocsOpen(false)} voicePreferences={voicePreferences} />
+          {docsUsed ? <CodeDocsAssistant key={identity || "signed-out"} connected={connection.connected} open={docsOpen} onClose={() => setDocsOpen(false)} voicePreferences={voicePreferences} /> : null}
         </div>
       </div>
       <div className="pc-sr-only" role="status" aria-live="polite">

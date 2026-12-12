@@ -272,6 +272,30 @@ describe("the events catch-up does not read the conversation list again", () => 
     expect(listings()).toBe(2);
   });
 
+  it("review 2026-12-12 (item 2): past the head read before the lists, the list is read once at follow start; at it, not", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const refresh = vi.fn();
+    const props = { identity: "a", cursor: 0, following: false, stale: false };
+    hooks.mount(() => useRefreshOnEvents(props.identity, props.cursor, props.following, refresh, props.stale));
+    const step = async (next: Partial<typeof props>) => {
+      Object.assign(props, next);
+      hooks.render();
+      await vi.advanceTimersByTimeAsync(600);
+    };
+    // Caught up exactly to the head the page read before its lists: nothing to read again.
+    await step({ cursor: 900 });
+    await step({ cursor: 1000, following: true, stale: false });
+    expect(refresh).not.toHaveBeenCalled();
+    await step({ cursor: 1001 });
+    expect(refresh).toHaveBeenCalledTimes(1);
+    // Another sign-in: an occurrence finished during the load (the catch-up went past the head): once.
+    await step({ identity: "b", cursor: 0, following: false, stale: false });
+    await step({ cursor: 1203, following: true, stale: true });
+    expect(refresh).toHaveBeenCalledTimes(2);
+    await step({});
+    expect(refresh).toHaveBeenCalledTimes(2);
+  });
+
   it("each identity starts a new baseline; events caught up after a reconnect are news", async () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     const refresh = vi.fn();
