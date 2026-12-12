@@ -202,3 +202,64 @@ describe("account default workflow (R14.2)", () => {
     delete (globalThis as any).localStorage;
   });
 });
+
+// The readiness gate (review 2026-12-12, A12): a read that got no answer leaves the account's choice
+// unknown (a failure the gate says and asks again); a refusal or a bad answer is settled.
+describe("an account preference read that got no answer", () => {
+  const failing = (reason: unknown) => async () => { throw reason; };
+  it("is transient for no answer, a 5xx and the deadline; not for a refusal", async () => {
+    expect(await loadAccountWorkflow(failing(Object.assign(new Error("HTTP 502"), { status: 502 })), "@default", () => undefined)).toEqual({ status: "error", message: "HTTP 502", transient: true });
+    expect(await loadAccountWorkflow(failing(new TypeError("Failed to fetch")), "@default", () => undefined)).toEqual({ status: "error", message: "Failed to fetch", transient: true });
+    expect(await loadAccountWorkflow(failing(Object.assign(new Error("HTTP 403"), { status: 403 })), "@default", () => undefined)).toEqual({ status: "error", message: "HTTP 403" });
+    expect(await loadAccountWorkflow(failing(Object.assign(new Error("not here"), { status: 404 })), "@default", () => undefined)).toEqual({ status: "unsupported" });
+  });
+});
+
+// Review round 2 (B9): the one-time move of this browser's choice to the account, failing for want of an
+// answer or not answering: this browser's choice keeps applying (`deviceChoice`), and the account's
+// answer replaces it when it lands.
+describe("the one-time move to the account, unanswered", () => {
+  const row = { apps: [{ interface: "abstractcode.agent.v1", value: null, state: "default", reason: null, gateway_default_label: "Basic agent", choices: [] }], preferences: { default_workflow: { "abstractcode.agent.v1": null } }, time_zone: { choices: ["UTC"], gateway_default: "UTC", effective: "UTC" } };
+  const moved = { ...row, apps: [{ ...row.apps[0], value: "coding-agent:coder", state: "set" }], preferences: { default_workflow: { "abstractcode.agent.v1": "coding-agent:coder" } } };
+  it("a PUT that fails for want of an answer keeps this browser's choice", async () => {
+    let cleared = 0;
+    const call: GatewayCall = async (_path, init) => {
+      if (init?.method === "PUT") throw Object.assign(new Error("HTTP 502"), { status: 502 });
+      return row;
+    };
+    const state = await loadAccountWorkflow(call, "private:coding-agent@0.1.0:coder", () => (cleared += 1));
+    expect(state).toMatchObject({ status: "ok", deviceChoice: "private:coding-agent@0.1.0:coder" });
+    expect(cleared).toBe(0);
+  });
+  it("a PUT that has not answered: this browser's choice now, the account's answer when it lands", async () => {
+    let answer: (value: unknown) => void = () => {};
+    let cleared = 0;
+    const later: unknown[] = [];
+    const call: GatewayCall = async (_path, init) => (init?.method === "PUT" ? new Promise((resolve) => { answer = resolve; }) : row);
+    const state = await loadAccountWorkflow(call, "private:coding-agent@0.1.0:coder", () => (cleared += 1), (next) => later.push(next), 10);
+    expect(state).toMatchObject({ status: "ok", deviceChoice: "private:coding-agent@0.1.0:coder" });
+    answer(moved);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(cleared).toBe(1);
+    expect(later).toEqual([expect.objectContaining({ status: "ok", row: expect.objectContaining({ value: "coding-agent:coder" }) })]);
+    expect((later[0] as { deviceChoice?: string }).deviceChoice).toBeUndefined();
+  });
+});
+
+describe("the one-time move refused after the page went on (review round 3, P4)", () => {
+  it("a 400 that lands late clears the stored choice and stops the page using it", async () => {
+    const row = { apps: [{ interface: "abstractcode.agent.v1", value: null, state: "default", reason: null, gateway_default_label: "Basic agent", choices: [] }], preferences: { default_workflow: { "abstractcode.agent.v1": null } }, time_zone: { choices: ["UTC"], gateway_default: "UTC", effective: "UTC" } };
+    let refuse: (reason: unknown) => void = () => {};
+    let cleared = 0;
+    const later: Array<{ status: string; deviceChoice?: string }> = [];
+    const call: GatewayCall = async (_path, init) => (init?.method === "PUT" ? new Promise((_, reject) => { refuse = reject; }) : row);
+    const state = await loadAccountWorkflow(call, "private:gone@1.0.0:agent", () => (cleared += 1), (next) => later.push(next as any), 10);
+    expect(state).toMatchObject({ deviceChoice: "private:gone@1.0.0:agent" });
+    refuse(Object.assign(new Error("that workflow no longer runs"), { status: 400 }));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(cleared).toBe(1);
+    expect(later).toHaveLength(1);
+    expect(later[0].status).toBe("ok");
+    expect(later[0].deviceChoice).toBeUndefined();
+  });
+});

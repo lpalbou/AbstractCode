@@ -3,6 +3,10 @@ import { gatewayApiPath, type TimeZonePreference } from "@abstractframework/ui-k
 import type { WorkflowDefinition } from "./catalog";
 import { readPreferences } from "./preferences";
 import { gatewayRequest } from "./transport";
+import { answeredWithin, transientFailure } from "./deadline";
+
+/** How long the readiness gate waits for the one-time move of this browser's choice to the account. */
+export const MIGRATION_WAIT_MS = 1500;
 import { CODE_AGENT_INTERFACE, GATEWAY_DEFAULT } from "./workflow_selection";
 
 /** The account's default workflow per app lives on the GATEWAY (round 14, R14.2):
@@ -24,8 +28,11 @@ export type AccountWorkflowRow = {
 export type AccountWorkflowState =
   | { status: "loading" }
   | { status: "unsupported" }
-  | { status: "error"; message: string }
-  | { status: "ok"; row: AccountWorkflowRow; timeZone: TimeZonePreference };
+  /** `transient`: the read got no answer (network, 5xx, the deadline): the choice is unknown, not refused. */
+  | { status: "error"; message: string; transient?: true }
+  /** `deviceChoice`: this browser's saved choice still applies (its one-time move to the account has
+   * not been accepted yet: the PUT failed for want of an answer, or has not answered). */
+  | { status: "ok"; row: AccountWorkflowRow; timeZone: TimeZonePreference; deviceChoice?: string };
 
 /** The `time_zone` block of the answer (round 16, R16.1 A2), checked: a missing block or field is
  * said, never guessed — the IANA list is the gateway's, never the browser's. */
@@ -121,35 +128,67 @@ export type GatewayCall = (path: string, init?: RequestInit) => Promise<unknown>
  * this browser before the gateway kept it (`device`, a picker selection): uploaded when the
  * account has none, then `onDeviceCleared` removes it from this browser's preferences (an
  * account choice made elsewhere wins). A refusal also clears it; a network failure keeps it
- * for the next load. A 404 = a gateway older than 0.13.1 ("unsupported"). */
+ * for the next load and this browser's choice keeps applying (`deviceChoice`). A move that has not
+ * answered within `waitMs` is not waited for: this browser's choice applies meanwhile, and
+ * `onLater` gets the account's answer when it lands. A 404 = a gateway older than 0.13.1
+ * ("unsupported"). */
 export async function loadAccountWorkflow(
   request: GatewayCall,
   device: string,
   onDeviceCleared: () => void,
+  onLater?: (state: AccountWorkflowState) => void,
+  // Not worth holding the workspace for: until it answers, this browser's choice is the same workflow.
+  waitMs: number = MIGRATION_WAIT_MS,
 ): Promise<AccountWorkflowState> {
   let row: AccountWorkflowRow;
   let timeZone: TimeZonePreference;
+  let answer: unknown;
   try {
-    const answer = await request(ACCOUNT_PREFERENCES_PATH);
+    answer = await request(ACCOUNT_PREFERENCES_PATH);
+  } catch (reason) {
+    if (status(reason) === 404) return { status: "unsupported" };
+    return transientFailure(reason) ? { status: "error", message: errorText(reason), transient: true } : { status: "error", message: errorText(reason) };
+  }
+  try {
     row = accountWorkflowRow(answer);
     timeZone = accountTimeZone(answer);
   } catch (reason) {
-    return status(reason) === 404 ? { status: "unsupported" } : { status: "error", message: errorText(reason) };
+    return { status: "error", message: errorText(reason) };
   }
   if (device && device !== GATEWAY_DEFAULT) {
     let clear = true;
     if (row.value === null) {
       const value = accountValueFromSelection(device);
       if (value) {
+        const moved = request(ACCOUNT_PREFERENCES_PATH, {
+          method: "PUT",
+          body: JSON.stringify({ default_workflow: { [CODE_AGENT_INTERFACE]: value } }),
+        }).then((answer) => ({ row: accountWorkflowRow(answer), timeZone: accountTimeZone(answer) }));
         try {
-          const answer = await request(ACCOUNT_PREFERENCES_PATH, {
-            method: "PUT",
-            body: JSON.stringify({ default_workflow: { [CODE_AGENT_INTERFACE]: value } }),
-          });
-          row = accountWorkflowRow(answer);
-          timeZone = accountTimeZone(answer);
+          const within = await answeredWithin(moved, waitMs);
+          if (!within.answered) {
+            // Not answered yet: this browser's choice applies; the account's answer replaces it when it lands.
+            const kept = { status: "ok" as const, row, timeZone, deviceChoice: device };
+            void moved.then(
+              (next) => {
+                onDeviceCleared();
+                onLater?.({ status: "ok", ...next });
+              },
+              (reason) => {
+                // Refused: the old choice no longer runs. The store forgets it and the page stops
+                // using it (the account's own answer, the gateway default, applies).
+                if (status(reason) !== 400) return;
+                onDeviceCleared();
+                onLater?.({ status: "ok", row, timeZone });
+              },
+            );
+            return kept;
+          }
+          row = within.value.row;
+          timeZone = within.value.timeZone;
         } catch (reason) {
           clear = status(reason) === 400; // refused: the old choice no longer runs
+          if (!clear) return { status: "ok", row, timeZone, deviceChoice: device };
         }
       }
     }
@@ -164,19 +203,32 @@ export function useAccountWorkflow(identity: string, onDeviceCleared: () => void
   const [state, setState] = useState<AccountWorkflowState>({ status: "loading" });
   const cleared = useRef(onDeviceCleared);
   cleared.current = onDeviceCleared;
+  // "Retry" reads it again in place (the readiness gate); `done` resolves once that read has landed.
+  const [revision, setRevision] = useState(0);
+  const landed = useRef<Array<() => void>>([]);
   useEffect(() => {
     let alive = true;
     setState({ status: "loading" });
     if (!identity) return;
+    // No read is cut short: a slow one is said by the readiness gate and used when it lands.
     void loadAccountWorkflow(gatewayRequest, readPreferences(identity).workflow, () => {
       if (alive) cleared.current();
+    }, (later) => {
+      if (alive) setState(later);
     }).then((next) => {
-      if (alive) setState(next);
+      if (!alive) return;
+      setState(next);
+      for (const done of landed.current.splice(0)) done();
     });
     return () => {
       alive = false;
     };
-  }, [identity]);
+  }, [identity, revision]);
+  const reload = useCallback(() => {
+    const done = new Promise<void>((resolve) => landed.current.push(resolve));
+    setRevision((n) => n + 1);
+    return done;
+  }, []);
   /** One PUT; resolves with the new row, rejects with the gateway's sentence. */
   const put = useCallback(async (changes: Record<string, unknown>) => {
     const answer = await gatewayRequest(ACCOUNT_PREFERENCES_PATH, { method: "PUT", body: JSON.stringify(changes) });
@@ -188,5 +240,5 @@ export function useAccountWorkflow(identity: string, onDeviceCleared: () => void
   const save = useCallback(async (value: string | null) => (await put({ default_workflow: { [CODE_AGENT_INTERFACE]: value } })).row, [put]);
   /** The account's time zone (null = the gateway default): one PUT, at once (round 16). */
   const saveTimeZone = useCallback(async (value: string | null) => (await put({ time_zone: value })).timeZone, [put]);
-  return { state, save, saveTimeZone };
+  return { state, save, saveTimeZone, reload };
 }

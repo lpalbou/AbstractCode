@@ -156,7 +156,8 @@ describe("closed navigation drawer", () => {
   });
 
   it("app.tsx renders the sidebar through SidebarDrawer", () => {
-    expect(appSource).toMatch(/<SidebarDrawer isDrawer=\{panesAreDrawers\} open=\{sidebarOpen\}>/);
+    // (inert behind the readiness gate as well: readiness_app.test.tsx)
+    expect(appSource).toMatch(/<SidebarDrawer isDrawer=\{panesAreDrawers\} open=\{sidebarOpen\} inert=\{gateUp\}>/);
   });
 });
 

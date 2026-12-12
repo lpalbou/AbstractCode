@@ -32,6 +32,19 @@ variable left in the shell never overrides a saved login. The saved token goes
 only to the gateway it was saved for: a URL from `--gateway-url` or the
 environment that differs from the saved one gets no saved token.
 
+**AbstractCode Web shows "Getting AbstractCode ready" and does not close.**
+The app waits for the gateway's first answers (your workflows, tools and workspace policy with the
+other start-up reads, your account's default workflow for a new conversation, the conversation you
+opened). Right
+after a gateway update or restart this can take a while; after five seconds the window says the
+gateway is taking longer than usual and offers **Retry**, **Connection settings** and
+**Disconnect**; after 20 seconds without an answer it also offers **Continue anyway** (the read goes
+on). If it reads "AbstractCode is not ready", a read a message needs failed, quoted there: an
+error for want of an answer is asked again by itself, a refusal (403, 404) only on **Retry**. Check
+the gateway (`curl -sS http://127.0.0.1:8080/api/health`), then **Retry**. **Continue anyway** closes
+the window until you sign in again (the message box then says what is missing), and **New
+conversation** leaves a conversation that cannot be read.
+
 **The microphone button is off and says "This page is loaded over http, so voice and camera is unavailable".**
 You opened AbstractCode Web from another computer at a plain http address
 (for example `http://<host>:8080/apps/code/`). Browsers offer the microphone

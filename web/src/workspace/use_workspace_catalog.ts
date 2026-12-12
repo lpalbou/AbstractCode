@@ -38,6 +38,8 @@ import {
 import { archivedConversationCount } from "./archived_conversations";
 import { gatewaySupportsSessionTitles, RenameTimeout, renameSession as storeSessionTitle, SessionTitleOverrides } from "./session_titles";
 import { withoutNotesEntries } from "./notes_work";
+import { ESSENTIAL_PARTS, type StartSet } from "./workspace_readiness";
+import { transientFailure } from "./deadline";
 import {
   CONVERSATIONS_PAGE,
   conversationPage,
@@ -82,6 +84,12 @@ type CatalogState = {
   iterationLimit: IterationLimitDefault | null;
   /** The workflows, and every answer a turn's start reads (policy, tools, model default, capabilities), are being read. */
   loading: boolean;
+  /**
+   * Whose start set is on screen, and which part a turn cannot go without has no answer
+   * (workspace_readiness.ts). Set when the start set lands; emptied with the catalog (a new identity,
+   * a new sign-in). A background refresh keeps it: a part that fails then keeps its earlier answer.
+   */
+  startSet: StartSet;
   /** The conversation list is being read (the first read, a refresh, "Load more"). */
   sessionsLoading: boolean;
   sessionsLoaded: boolean;
@@ -94,7 +102,7 @@ type CatalogState = {
   gatewayDefault: GatewayDefaultState;
   /** The header picker's list: `GET /bundles?executable_for=abstractcode.agent.v1`
    * (the workflows this app can run that the signed-in person may use). */
-  executable: { status: "idle" | "loading" | "ready" | "error"; data: ExecutableWorkflows | null; error: string };
+  executable: { status: "idle" | "loading" | "ready" | "error"; data: ExecutableWorkflows | null; error: string; transient?: boolean };
 };
 const empty: CatalogState = {
   gatewayDefault: { status: "loading" },
@@ -116,12 +124,28 @@ const empty: CatalogState = {
   streaming: STREAMING_LOADING,
   iterationLimit: null,
   loading: false,
+  startSet: { for: "", missing: [], unread: [], refused: [] },
   sessionsLoading: false,
   sessionsLoaded: false,
   errors: [],
   hasMore: false,
   archivedSessions: 0,
 };
+
+/** The start set's reads, in the order their answers are used (index 3, the capabilities, is shown as soon as it lands). */
+/** What a read not answered yet says once the person chose Continue anyway. */
+const NOT_ANSWERED = "The gateway has not answered yet.";
+/** A shared catalog the gateway does not serve (an answer, not a failure). */
+const notServed = (reason: any) => [403, 404, 501].includes(reason?.status);
+const START_PATHS = [
+  "bundles?all_versions=true&include_drafts=false",
+  "workspace/policy",
+  "discovery/tools",
+  "discovery/capabilities",
+  "workflow-catalog?scope=tenant",
+  "config/capability-defaults",
+  executableWorkflowsPath(CODE_AGENT_INTERFACE),
+];
 
 export function capabilityContracts(value: any): Record<string, any> {
   const contracts = value?.capabilities?.contracts ?? value?.contracts ?? value;
@@ -168,6 +192,12 @@ export function useWorkspaceCatalog(identity: string, onAuthError: () => void) {
   const visible = useRef(CONVERSATIONS_PAGE);
   const generation = useRef(0);
   const pending = useRef<AbortController>();
+  // The start set's last answers (a retry reads only what failed and keeps the rest), and the parts
+  // without an answer, with whether that was for want of one.
+  const lastResults = useRef<Array<PromiseSettledResult<any> | undefined> | null>(null);
+  // Continue anyway: the start set is applied before all its reads settled (settleNow).
+  const forced = useRef(false);
+  const failedParts = useRef<Array<{ index: number; transient: boolean }>>([]);
   // The conversation list alone ("Load more") has its own generation: it never discards the
   // workflows/tools half of a refresh, and a newer list always wins over an older one.
   const listGeneration = useRef(0);
@@ -302,8 +332,9 @@ export function useWorkspaceCatalog(identity: string, onAuthError: () => void) {
       return;
     }
     setState((s) => ({ ...s, loading: true, sessionsLoading: true, capabilitiesLoading: true, errors: [], executable: { ...s.executable, status: "loading", error: "" } }));
-    const request = (path: string) =>
-      gatewayRequest(gatewayApiPath(path), { signal: abort.signal });
+    // No read of the start set is cut short: one that the gateway is slow to answer keeps running and
+    // is used when it lands; the readiness gate says it is late (deadline.ts OVERDUE_AFTER_MS).
+    const request = (path: string) => gatewayRequest(gatewayApiPath(path), { signal: abort.signal });
     // Each part is shown once its own answers are in (CODE-WEB-LOAD-PROFILE 2026-11-10, §4): the
     // conversations and the capabilities (the automations) wait for nothing else. The workflows,
     // the picker and the gateway default wait for every answer a turn's start reads (policy, tools,
@@ -323,66 +354,162 @@ export function useWorkspaceCatalog(identity: string, onAuthError: () => void) {
         throw reason;
       },
     );
-    const result = await Promise.allSettled([
-      request("bundles?all_versions=true&include_drafts=false"),
-      request("workspace/policy"),
-      request("discovery/tools"),
-      capabilities,
-      request("workflow-catalog?scope=tenant"),
-      request("config/capability-defaults"),
-      request(executableWorkflowsPath(CODE_AGENT_INTERFACE)),
-    ]);
-    if (generation.current !== gen) return;
+    // In START_PATHS order (a retry reads them by index). The answers are applied once all seven have
+    // settled (answered or failed): they arrive within about half a second of each other, and a
+    // refresh keeps the previous answers in use until then. "Continue anyway" applies them before
+    // (settleNow): a read not answered yet then counts as a failed one, and its answer is applied
+    // when it lands.
+    const results: Array<PromiseSettledResult<any> | undefined> = START_PATHS.map(() => undefined);
+    lastResults.current = results;
+    forced.current = false;
+    const settle = (index: number, item: PromiseSettledResult<any>) => {
+      if (generation.current !== gen) return;
+      results[index] = item;
+      if (item.status === "rejected" && item.reason?.status === 401) onAuthError();
+      if (forced.current || results.every(Boolean)) land(results);
+    };
+    await Promise.all(
+      [
+        request("bundles?all_versions=true&include_drafts=false"),
+        request("workspace/policy"),
+        request("discovery/tools"),
+        capabilities,
+        request("workflow-catalog?scope=tenant"),
+        request("config/capability-defaults"),
+        request(executableWorkflowsPath(CODE_AGENT_INTERFACE)),
+      ].map((read, index) =>
+        read.then(
+          (value) => settle(index, { status: "fulfilled", value }),
+          (reason) => settle(index, { status: "rejected", reason }),
+        ),
+      ),
+    );
+    await listed;
+  }, [identity, onAuthError, listConversations]);
+  /**
+   * The start set's answers, on screen. A part whose read fails in a later read for want of an
+   * answer (no answer, 5xx) keeps the answer on screen, as the capabilities do: a passing 502 must
+   * not take the workflows, this app's workflow list, the policy or the tools away from an open page.
+   * A refusal (401, 403, ...) is an answer and replaces it. Every failure is listed in `errors`.
+   */
+  const land = useCallback((settled: Array<PromiseSettledResult<any> | undefined>) => {
+    lastResults.current = settled;
+    // A read not answered yet (only after Continue anyway) counts as a failed one.
+    const result = settled.map((item): PromiseSettledResult<any> => item ?? { status: "rejected", reason: new Error(NOT_ANSWERED) });
     const value = (i: number): any =>
-      result[i].status === "fulfilled"
-        ? (result[i] as PromiseFulfilledResult<any>).value
-        : undefined;
+      result[i].status === "fulfilled" ? (result[i] as PromiseFulfilledResult<any>).value : undefined;
+    /** Why part `i` has no usable answer ("" = it has one, or is still being read), and whether that is worth asking again. */
+    const failure = (i: number): { text: string; transient: boolean } => {
+      const item = result[i];
+      if (item.status === "rejected") return { text: formatError(item.reason), transient: transientFailure(item.reason) };
+      return { text: "", transient: false };
+    };
     const errors: string[] = [];
     result.forEach((item, index) => {
       if (item.status !== "rejected") return;
-      if (item.reason?.status === 401) onAuthError();
-      if (index === 4 && [403, 404, 501].includes(item.reason?.status)) return;
+      if (index === 4 && notServed(item.reason)) return;
       // The picker says its own error (next to the control).
       if (index === 6) return;
       errors.push(
         `${["Workflows", "Workspace policy", "Tools", "Capabilities", "Shared workflows", "Gateway defaults"][index]}: ${formatError(item.reason)}`,
       );
     });
+    // A policy answer that is not one (200 with null) is the missing policy it stands for.
+    const policyFailure = failure(1);
+    if (result[1] && !policyFailure.text && (!value(1) || typeof value(1) !== "object")) {
+      policyFailure.text = "the gateway answered without a workspace policy";
+      policyFailure.transient = true;
+      errors.push(`Workspace policy: ${policyFailure.text}`);
+    }
     let toolCatalog: ToolCatalogItem[] = [];
-    if (result[2].status === "fulfilled") {
+    const toolsFailure = failure(2);
+    if (result[2]?.status === "fulfilled") {
       try {
         toolCatalog = kitToolCatalog(value(2));
       } catch (reason) {
         errors.push(`Tools: ${formatError(reason)}`);
+        toolsFailure.text = formatError(reason);
       }
     }
     let executable: CatalogState["executable"];
     if (result[6].status === "rejected")
-      executable = { status: "error", data: null, error: `Workflows for this app: ${formatError((result[6] as PromiseRejectedResult).reason)}` };
+      executable = { status: "error", data: null, error: `Workflows for this app: ${formatError((result[6] as PromiseRejectedResult).reason)}`, transient: transientFailure((result[6] as PromiseRejectedResult).reason) };
     else {
       try {
-        executable = { status: "ready", data: withoutNotesEntries(parseExecutableWorkflows(value(6), CODE_AGENT_INTERFACE)), error: "" };
+        executable = { status: "ready", data: withoutNotesEntries(parseExecutableWorkflows(value(6), CODE_AGENT_INTERFACE)), error: "", transient: false };
       } catch (reason: any) {
         // A gateway that does not filter per app is said, never papered over.
-        executable = { status: "error", data: null, error: String(reason?.message || reason) };
+        executable = { status: "error", data: null, error: String(reason?.message || reason), transient: false };
       }
     }
-    setState((previous) => ({
-      ...previous,
-      executable,
-      workflows: normalizeWorkflowCatalog(value(0), value(4)),
-      policy: value(1) ? normalizeWorkspacePolicy(value(1)) : null,
-      tools: normalizeToolCatalog(value(2)),
-      toolCatalog,
-      toolWarnings: toolCatalogWarnings(value(2)),
-      defaultModel: defaultTextRoute(value(5)),
-      gatewayDefault: gatewayDefaultFromEnvelope(value(0)),
-      loading: false,
-      // The conversation list says its own error whenever it lands (listConversations).
-      errors: [...errors, ...previous.errors.filter((e) => e.startsWith("Conversations: "))],
-    }));
-    await listed;
-  }, [identity, onAuthError, listConversations]);
+    const sharedFailure = failure(4);
+    // The parts to read again: those without an answer, and whether that is for want of one.
+    failedParts.current = [0, 1, 2, 4, 5, 6]
+      .map((index) => ({ index, why: index === 1 ? policyFailure : index === 2 ? toolsFailure : failure(index) }))
+      .filter(({ index, why }) => why.text && !(index === 4 && notServed((result[4] as any).reason)))
+      // A read not answered yet is still in flight: asked again only when the person asks.
+      .map(({ index, why }) => ({ index, transient: why.transient && Boolean(settled[index]) }));
+    setState((previous) => {
+      const shown = previous.startSet.for === identity;
+      const had = (part: string) =>
+        shown && !previous.startSet.missing.some((line) => line.startsWith(`${part}: `));
+      const missing: string[] = [];
+      const refused: string[] = [];
+      const part = <T,>(name: (typeof ESSENTIAL_PARTS)[number], why: { text: string; transient: boolean }, fresh: () => T, kept: T): T => {
+        if (!why.text) return fresh();
+        if (why.transient && had(name)) return kept;
+        missing.push(`${name}: ${why.text}`);
+        if (!why.transient) refused.push(`${name}: ${why.text}`);
+        return fresh();
+      };
+      const listing = part("Workflows", failure(0), () => ({ workflows: normalizeWorkflowCatalog(value(0), value(4)), gatewayDefault: gatewayDefaultFromEnvelope(value(0)) }), { workflows: previous.workflows, gatewayDefault: previous.gatewayDefault });
+      const policy = part("Workspace policy", policyFailure, () => (value(1) && typeof value(1) === "object" ? normalizeWorkspacePolicy(value(1)) : null), previous.policy);
+      const tools = part("Tools", toolsFailure, () => ({ tools: normalizeToolCatalog(value(2)), toolCatalog, toolWarnings: toolCatalogWarnings(value(2)) }), { tools: previous.tools, toolCatalog: previous.toolCatalog, toolWarnings: previous.toolWarnings });
+      // This app's workflow list (the picker, and where an account's or a saved choice is found).
+      let appList = executable;
+      if (executable.status === "error" && executable.transient && shown && previous.executable.data) {
+        appList = { status: "ready", data: previous.executable.data, error: "", transient: false };
+        errors.push(executable.error);
+      }
+      // Lists whose read failed for want of an answer, with nothing kept: a person's own choice
+      // that only they could name cannot be resolved (workspace_readiness.ts).
+      const unread: string[] = [];
+      if (appList.status === "error" && appList.transient) unread.push(appList.error);
+      if (sharedFailure.text && sharedFailure.transient) unread.push(`Shared workflows: ${sharedFailure.text}`);
+      return {
+        ...previous,
+        executable: appList,
+        ...listing,
+        policy,
+        ...tools,
+        defaultModel: failure(5).text && failure(5).transient && shown ? previous.defaultModel : defaultTextRoute(value(5)),
+        loading: false,
+        startSet: { for: identity, missing, unread, refused },
+        // The conversation list says its own error whenever it lands (listConversations).
+        errors: [...errors, ...previous.errors.filter((e) => e.startsWith("Conversations: "))],
+      };
+    });
+  }, [identity]);
+  /**
+   * Read again only the parts of the start set that have no answer (the readiness gate's Retry):
+   * not the whole start set, not the conversation list. `onlyTransient`: only those that failed for
+   * want of an answer (the automatic Retry; a refusal is asked again only when the person asks).
+   * A full load superseding it wins.
+   */
+  const retryStartSet = useCallback(async (onlyTransient: boolean) => {
+    const previous = lastResults.current;
+    const parts = failedParts.current.filter((part) => !onlyTransient || part.transient).map((part) => part.index);
+    if (!identity || !previous || !parts.length) return;
+    const gen = generation.current;
+    const signal = pending.current?.signal;
+    const fresh = await Promise.allSettled(parts.map((index) => gatewayRequest(gatewayApiPath(START_PATHS[index]), { signal })));
+    if (generation.current !== gen || lastResults.current !== previous) return;
+    parts.forEach((index, at) => {
+      previous[index] = fresh[at];
+      if (fresh[at].status === "rejected" && (fresh[at] as PromiseRejectedResult).reason?.status === 401) onAuthError();
+    });
+    land(previous);
+  }, [identity, land, onAuthError]);
   useEffect(() => {
     // A new identity starts again at one page of conversations.
     visible.current = CONVERSATIONS_PAGE;
@@ -439,7 +566,13 @@ export function useWorkspaceCatalog(identity: string, onAuthError: () => void) {
     titles.current.stored(sessionId, turn, stored.title, listGeneration.current);
     show();
   }, [onAuthError, loadConversations]); // eslint-disable-line react-hooks/exhaustive-deps
-  return { ...state, refresh, refreshSessions: loadConversations, loadMore, forgetSession, renameSession };
+  /** Continue anyway: apply the start set now; a read not answered yet counts as a failed one. */
+  const settleNow = useCallback(() => {
+    if (!identity || !lastResults.current || forced.current) return;
+    forced.current = true;
+    land(lastResults.current);
+  }, [identity, land]);
+  return { ...state, refresh, retryStartSet, settleNow, refreshSessions: loadConversations, loadMore, forgetSession, renameSession };
 }
 
 /**
@@ -472,6 +605,7 @@ export function useRefreshOnEvents(identity: string, cursor: number, following: 
 
 export async function fetchWorkflowSchema(
   workflow: WorkflowDefinition,
+  signal?: AbortSignal,
 ): Promise<Record<string, any> | undefined> {
   if (workflow.inputSchema) return normalizeInputSchema(workflow.inputSchema);
   if (!workflow.bundleId) return undefined;
@@ -481,7 +615,7 @@ export async function fetchWorkflowSchema(
     workflow.registryScope === "tenant_catalog" && workflow.bundleVersion
       ? gatewayApiPath(`workflow-catalog/${bundle}/versions/${encodeURIComponent(workflow.bundleVersion)}/flows/${flow}/input_schema?scope=tenant`)
       : gatewayApiPath(`bundles/${bundle}/flows/${flow}/input_schema${workflow.bundleVersion ? `?bundle_version=${encodeURIComponent(workflow.bundleVersion)}` : ""}`);
-  const data = await gatewayRequest(path);
+  const data = await gatewayRequest(path, { signal });
   const schema = normalizeInputSchema(data);
   if (
     !schema ||
@@ -526,7 +660,7 @@ export async function fetchWorkflowSchema(
     workflow.registryScope === "tenant_catalog"
       ? gatewayApiPath(`workflow-catalog/${bundle}/versions/${encodeURIComponent(version)}/flows/${flow}?scope=tenant`)
       : gatewayApiPath(`bundles/${bundle}/flows/${flow}?bundle_version=${encodeURIComponent(version)}`);
-  const source = await gatewayRequest(sourcePath);
+  const source = await gatewayRequest(sourcePath, { signal });
   assertSelection(source);
   return reconcileVisualFlowSchema(schema, source.flow);
 }
