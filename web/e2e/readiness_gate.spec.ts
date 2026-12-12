@@ -1119,6 +1119,9 @@ test.describe("review round 6", () => {
     const gateway = await mockGateway(page, { hold: [CAPS] });
     await page.goto(origin);
     await gate(page).getByRole("button", { name: "Continue anyway" }).click({ timeout: DEADLINE_MS + 10_000 });
+    // Type once the window has closed: a key pressed while it is still up is held, by design.
+    await expect(gate(page)).toBeHidden();
+    await expect(composerWait(page)).toHaveCount(0);
     await composer(page).fill("hello");
     await composer(page).press("Enter");
     await expect.poll(() => gateway.starts.length).toBe(1);
