@@ -35,11 +35,12 @@ import {
   gatewayDefaultFromEnvelope,
   type GatewayDefaultState,
 } from "./workflow_selection";
-import { archivedConversationCount } from "./archived_conversations";
+import { archivedConversationCount, archivedCountExcludesNotes, archivedSessionCount } from "./archived_conversations";
 import { gatewaySupportsSessionTitles, RenameTimeout, renameSession as storeSessionTitle, SessionTitleOverrides } from "./session_titles";
 import { withoutNotesEntries } from "./notes_work";
 import { ESSENTIAL_PARTS, type StartSet } from "./workspace_readiness";
 import { transientFailure } from "./deadline";
+import { createLatch, labelReadsAtOnce } from "./background_reads";
 import {
   CONVERSATIONS_PAGE,
   conversationPage,
@@ -186,8 +187,19 @@ export function withoutSession(runs: unknown, sessionId: string): unknown {
   };
 }
 
-export function useWorkspaceCatalog(identity: string, onAuthError: () => void) {
+/**
+ * `background`: the reads nothing on screen waits for may go (background_reads.ts). Until then the
+ * `Archived · N` count waits; the list and its labels do not.
+ */
+export function useWorkspaceCatalog(identity: string, onAuthError: () => void, background = true) {
   const [state, setState] = useState<CatalogState>(empty);
+  const backgroundLatch = useRef(createLatch());
+  const backgroundRef = useRef(background);
+  backgroundRef.current = background;
+  useEffect(() => {
+    if (background) backgroundLatch.current.open();
+    else backgroundLatch.current.close();
+  }, [background]);
   // Conversations shown (not runs): CONVERSATIONS_PAGE, "Load more" adds CONVERSATIONS_PAGE.
   const visible = useRef(CONVERSATIONS_PAGE);
   const generation = useRef(0);
@@ -227,17 +239,19 @@ export function useWorkspaceCatalog(identity: string, onAuthError: () => void) {
       visible.current,
     );
   // Run summaries intentionally omit user input. Hydrate the SHOWN conversations' labels through
-  // the authorized input endpoint, with bounded concurrency and identity-local cache.
+  // the authorized input endpoint, two at a time while the wait screen is up and four once it has gone
+  // (labelReadsAtOnce: the list reads and the start set keep the browser's other connections to the
+  // gateway, background_reads.ts), with an identity-local cache. The cards are drawn before: each label fills in when its answer lands.
   const hydrateLabels = useCallback(
     async (runs: any, listGen: number, signal: AbortSignal) => {
       const stale = () => listGeneration.current !== listGen || signal.aborted;
       const missing = pageOf(runs).sessions.filter(
         (item) => !item.prompt && !(item.firstRunId in inputCache.current.values),
       );
-      for (let index = 0; index < missing.length; index += 4) {
+      for (let index = 0, width = labelReadsAtOnce(backgroundRef.current); index < missing.length; index += width, width = labelReadsAtOnce(backgroundRef.current)) {
         if (stale()) return;
         await Promise.all(
-          missing.slice(index, index + 4).map(async (item) => {
+          missing.slice(index, index + width).map(async (item) => {
             try {
               const input = await gatewayRequest(
                 gatewayApiPath(`runs/${encodeURIComponent(item.firstRunId)}/input_data`),
@@ -289,9 +303,15 @@ export function useWorkspaceCatalog(identity: string, onAuthError: () => void) {
         sessionActivity: sessionActivityFromRuns(withoutNotesSessions(runs)),
         sessionsLoaded: true,
         hasMore: page.hasMore,
+        // A gateway that counts conversations only: its count, with the list.
+        ...(archivedCountExcludesNotes(runs) ? { archivedSessions: archivedSessionCount(runs) } : {}),
         errors: s.errors.filter((e) => !e.startsWith("Conversations: ")),
       }));
-      await Promise.all([
+      if (archivedCountExcludesNotes(runs)) {
+        await hydrateLabels(runs, listGen, signal);
+        return;
+      }
+      const count = () =>
         archivedConversationCount(runs, gatewayRequest, signal).then(
           (archivedSessions) => {
             if (listGeneration.current === listGen) setState((s) => ({ ...s, archivedSessions }));
@@ -299,9 +319,15 @@ export function useWorkspaceCatalog(identity: string, onAuthError: () => void) {
           () => {
             /* aborted: the newer list reads its own count */
           },
-        ),
-        hydrateLabels(runs, listGen, signal),
-      ]);
+        );
+      // The count is a footer: on the first load it waits for the background reads
+      // (background_reads.ts), and the list does not wait for it.
+      const latch = backgroundLatch.current;
+      if (!latch.isOpen)
+        void latch.wait().then(() => {
+          if (!signal.aborted && listGeneration.current === listGen) return count();
+        });
+      await Promise.all([latch.isOpen ? count() : undefined, hydrateLabels(runs, listGen, signal)]);
     },
     [fetchRuns, hydrateLabels, onAuthError],
   );
@@ -578,29 +604,31 @@ export function useWorkspaceCatalog(identity: string, onAuthError: () => void) {
 /**
  * Calls `refresh` (the conversation list and the read marks) 500 ms after the person's event
  * stream moves (backlog 1047). The stream's first catch-up after sign-in replays the history up to now,
- * which the catalog's startup list, asked at the same moment, already shows: the cursor that
- * catch-up ends on is the baseline, and only a move past it reads the list again
- * (CODE-WEB-LOAD-PROFILE 2026-11-10, §3.3: reading it again for the catch-up cost one more runs
- * listing, archived listing and session-reads read on every load, and threw the startup list
- * away while it was in flight). An event the gateway records between its read of the startup
- * list and the end of that catch-up shows at the next move.
+ * which the catalog's startup list, asked before, already shows: the cursor that catch-up ends on is
+ * the baseline, and only a move past it reads the list again (CODE-WEB-LOAD-PROFILE 2026-11-10, §3.3:
+ * reading it again for the catch-up cost one more runs listing, archived listing and session-reads
+ * read on every load). `staleAtFollow` (me_events.ts listsStaleAtFollow): the catch-up went past the
+ * stream's head read before the lists, or that head is not known; the list is then read once more at
+ * follow start, so an event recorded during the load is never left unshown until the next one.
  */
-export function useRefreshOnEvents(identity: string, cursor: number, following: boolean, refresh: () => void): void {
-  const listed = useRef<{ identity: string; cursor: number | null }>({ identity, cursor: null });
+export function useRefreshOnEvents(identity: string, cursor: number, following: boolean, refresh: () => void, staleAtFollow = false): void {
+  const listed = useRef<{ identity: string; cursor: number | null; atFollow: boolean }>({ identity, cursor: null, atFollow: false });
   useEffect(() => {
-    if (listed.current.identity !== identity) listed.current = { identity, cursor: null };
+    if (listed.current.identity !== identity) listed.current = { identity, cursor: null, atFollow: false };
     const seen = listed.current;
     if (seen.cursor === null) {
-      if (following) seen.cursor = cursor;
-      return;
-    }
-    if (cursor <= seen.cursor) return;
-    const timer = setTimeout(() => {
+      if (!following) return;
       seen.cursor = cursor;
+      seen.atFollow = staleAtFollow;
+    }
+    if (!seen.atFollow && cursor <= seen.cursor) return;
+    const timer = setTimeout(() => {
+      seen.cursor = Math.max(seen.cursor ?? 0, cursor);
+      seen.atFollow = false;
       refresh();
-    }, 500);
+    }, seen.atFollow ? 0 : 500);
     return () => clearTimeout(timer);
-  }, [identity, cursor, following, refresh]);
+  }, [identity, cursor, following, refresh, staleAtFollow]);
 }
 
 export async function fetchWorkflowSchema(

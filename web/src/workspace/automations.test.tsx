@@ -14,6 +14,8 @@ import {
   codeAutomationsClient,
   visibleAutomations,
   archivedAutomationCount,
+  automationCountsExcludeNotes,
+  AUTOMATIONS_LIST_LIMIT,
   waitAnswerPayload,
   waitResumeCommand,
 } from "./automations";
@@ -376,6 +378,42 @@ describe("the sidebar section", () => {
     await ctl.loadArchived();
     expect(ctl.state.archived?.map((s) => s.automation_id)).toEqual([archivedRow.automation_id]);
     expect((client.listAutomations as any).mock.calls.at(-1)[0]).toMatchObject({ status: "archived" });
+  });
+
+  it("WEB-LOAD 2026-12-12: one page of 200 rows; the rows are drawn before the archived listing answers; a gateway counting by kind is not asked it", async () => {
+    // 123 automations used to be three pages of 50, one after the other, then the archived listing,
+    // before a card was drawn.
+    const rows = Array.from({ length: 123 }, (_, i) => ({ ...list()[0], automation_id: `a-${i}`, title: `A ${i}` }));
+    let releaseArchived: () => void = () => {};
+    const older = stubClient({
+      listAutomations: vi.fn(async (q: any = {}) =>
+        q.status === "archived"
+          ? new Promise<any>((resolve) => { releaseArchived = () => resolve({ items: [{ ...list()[1], status: "archived" }], next_cursor: null }); })
+          : ({ items: rows, next_cursor: null, archived_automations: 2 } as any),
+      ),
+    });
+    const ctl = new AutomationsController(older, vi.fn(), []);
+    const done = ctl.refresh();
+    await vi.waitFor(() => expect(ctl.state.loaded).toBe(true));
+    expect(ctl.state.items).toHaveLength(123);
+    // An older gateway's count may hold Notes' automations: not shown until counted here.
+    expect(ctl.state.archivedCount).toBe(0);
+    expect((older.listAutomations as any).mock.calls[0][0]).toEqual({ limit: AUTOMATIONS_LIST_LIMIT });
+    releaseArchived();
+    await done;
+    expect(ctl.state.archivedCount).toBe(1);
+    // 0.25.0 and later (`failed_automations_count` served): the counts leave Notes out, nothing more is read.
+    const newer = stubClient({ listAutomations: vi.fn(async () => ({ items: rows, next_cursor: null, archived_automations: 2, archived_automations_count: 2, failed_automations_count: 0 }) as any) });
+    const ctl2 = new AutomationsController(newer, vi.fn(), []);
+    await ctl2.refresh();
+    expect((newer.listAutomations as any).mock.calls).toHaveLength(1);
+    expect(ctl2.state.archivedCount).toBe(2);
+    expect(automationCountsExcludeNotes({ items: [], next_cursor: null, failed_automations_count: 0 })).toBe(true);
+    expect(automationCountsExcludeNotes({ items: [], next_cursor: null })).toBe(false);
+    // Its footer opened: the archived rows are read again with each refresh.
+    await ctl2.loadArchived();
+    await ctl2.refresh();
+    expect((newer.listAutomations as any).mock.calls.map((c: any[]) => c[0]?.status ?? "")).toEqual(["", "archived", "", "archived"]);
   });
 
   it("Unarchive sends the gateway's automation.unarchive (the kit control) and keeps a refusal for the row", async () => {

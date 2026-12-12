@@ -56,8 +56,14 @@ import type { WorkflowDefinition } from "./catalog";
 
 /** Poll interval while the Automations view is visible. */
 export const AUTOMATIONS_POLL_MS = 30_000;
-/** Page size for list and occurrences (full pages are polled). */
+/** Page size for occurrences (full pages are polled). */
 export const AUTOMATIONS_PAGE_LIMIT = 50;
+/**
+ * Page size for the automation list: the gateway's largest (`GET /automations` takes `limit` up to
+ * 200). The sidebar draws every automation, and each page is one computation over all of them on the
+ * gateway: 123 automations at 50 a page were three reads one after the other before a card was drawn.
+ */
+export const AUTOMATIONS_LIST_LIMIT = 200;
 
 /** The kit client over the app's same-origin proxy (CSRF on mutations). */
 export function codeAutomationsClient(): AutomationsClient {
@@ -161,6 +167,17 @@ export function pausedAutomationCount(page: unknown): number | null {
 export function archivedAutomationCount(page: unknown): number {
   const n = (page as { archived_automations?: unknown } | null)?.archived_automations;
   return typeof n === "number" && Number.isFinite(n) && n > 0 ? Math.floor(n) : 0;
+}
+
+/**
+ * The page's counts leave AbstractNote's automations out: a gateway that serves
+ * `failed_automations_count` (0.25.0 and later) lists and counts the `user` kind by default (its
+ * `kind` filter, 0.21.0), so its `archived_automations_count` is the footer's as served and the
+ * archived listing is not read to count it.
+ */
+export function automationCountsExcludeNotes(page: unknown): boolean {
+  const n = (page as { failed_automations_count?: unknown } | null)?.failed_automations_count;
+  return typeof n === "number" && Number.isFinite(n);
 }
 
 /**
@@ -319,24 +336,26 @@ export class AutomationsController {
    * The served paused count is lowered by the Notes automations the listing held paused, so the
    * `Paused · N` footer counts the rows it folds.
    */
-  private async listPages(status?: "archived"): Promise<{ items: AutomationSummary[]; archivedCount: number; pausedCount: number | null }> {
+  private async listPages(status?: "archived"): Promise<{ items: AutomationSummary[]; archivedCount: number; pausedCount: number | null; countsByKind: boolean }> {
     const out: AutomationSummary[] = [];
     let cursor: string | undefined;
     let archivedCount = 0;
     let pausedCount: number | null = null;
+    let countsByKind = false;
     let notesPaused = 0;
     for (let guard = 0; guard < 200; guard += 1) {
-      const page = await this.client.listAutomations({ ...(status ? { status } : {}), ...(cursor ? { cursor } : {}), limit: AUTOMATIONS_PAGE_LIMIT });
+      const page = await this.client.listAutomations({ ...(status ? { status } : {}), ...(cursor ? { cursor } : {}), limit: AUTOMATIONS_LIST_LIMIT });
       if (!cursor) {
         archivedCount = archivedAutomationCount(page);
         pausedCount = pausedAutomationCount(page);
+        countsByKind = automationCountsExcludeNotes(page);
       }
       for (const item of page.items) {
         if (!isNotesAutomation(item)) out.push(item);
         else if (item.status === "paused") notesPaused += 1;
       }
       if (!page.next_cursor)
-        return { items: out, archivedCount, pausedCount: pausedCount === null ? null : Math.max(0, pausedCount - notesPaused) };
+        return { items: out, archivedCount, pausedCount: pausedCount === null ? null : Math.max(0, pausedCount - notesPaused), countsByKind };
       cursor = page.next_cursor;
     }
     throw new Error("GET /api/gateway/automations kept returning next_cursor after 200 pages.");
@@ -379,39 +398,61 @@ export class AutomationsController {
     }
   }
 
+  /**
+   * The list, drawn as soon as its page is in; then the `Archived · N` count where the gateway's
+   * may count Notes' automations (a gateway older than 0.25.0: the archived listing is read and
+   * counted here), the archived rows again while their footer is open, and the open automation.
+   */
   async refresh(): Promise<void> {
     const seq = ++this.listSeq;
     this.set({ loading: true });
+    let listed: Awaited<ReturnType<AutomationsController["listPages"]>>;
     try {
-      const { items, archivedCount: servedArchived, pausedCount } = await this.listPages();
-      void this.loadEmailStatus();
-      let archived: { count: number; items: AutomationSummary[] | null };
-      let archivedError: ApiError | null = null;
-      try {
-        archived = await this.archivedWithoutNotes(servedArchived);
-      } catch (e) {
-        // The list itself loaded: show it, with the archived read's error and the served count.
-        archived = { count: servedArchived, items: this.state.archived };
-        archivedError = toApiError(e);
-      }
-      if (seq !== this.listSeq) return;
-      const detail = this.state.detail;
-      const fresh = detail ? items.find((s) => s.automation_id === detail.automationId) : undefined;
-      this.set({
-        items,
-        archivedCount: archived.count,
-        pausedCount,
-        loaded: true,
-        loading: false,
-        listError: archivedError,
-        ...(this.state.archived !== null ? { archived: archived.items ?? [] } : {}),
-        ...(detail && fresh ? { detail: { ...detail, summary: fresh } } : {}),
-      });
-      if (detail) await this.reloadDetail(detail.automationId);
+      listed = await this.listPages();
     } catch (e) {
       if (seq !== this.listSeq) return;
       this.set({ loading: false, loaded: true, listError: toApiError(e) });
+      return;
     }
+    if (seq !== this.listSeq) return;
+    const { items, archivedCount: servedArchived, pausedCount, countsByKind } = listed;
+    void this.loadEmailStatus();
+    const detail = this.state.detail;
+    const fresh = detail ? items.find((s) => s.automation_id === detail.automationId) : undefined;
+    const footerOpen = this.state.archived !== null;
+    // Read the archived listing only to count it without Notes' automations, or for an open footer.
+    const readArchived = servedArchived > 0 && (!countsByKind || footerOpen);
+    this.set({
+      items,
+      // A count that may hold Notes' automations is not shown until it is counted (no "5" then "3").
+      archivedCount: countsByKind || servedArchived <= 0 ? servedArchived : this.state.archivedCount,
+      pausedCount,
+      loaded: true,
+      loading: false,
+      listError: null,
+      ...(footerOpen && servedArchived <= 0 ? { archived: [] } : {}),
+      ...(detail && fresh ? { detail: { ...detail, summary: fresh } } : {}),
+    });
+    await Promise.all([
+      readArchived
+        ? this.listPages("archived").then(
+            (archived) => {
+              if (seq !== this.listSeq) return;
+              this.set({ archivedCount: countsByKind ? servedArchived : archived.items.length, ...(this.state.archived !== null ? { archived: archived.items } : {}) });
+            },
+            (e) => {
+              // The list itself loaded: it stays, with the archived read's error and the served count.
+              if (seq !== this.listSeq) return;
+              this.set({ archivedCount: servedArchived, listError: toApiError(e) });
+            },
+          )
+        : undefined,
+      detail
+        ? this.reloadDetail(detail.automationId).catch((e) => {
+            if (seq === this.listSeq) this.set({ listError: toApiError(e) });
+          })
+        : undefined,
+    ]);
   }
 
   async select(automationId: string): Promise<void> {

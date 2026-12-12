@@ -3045,29 +3045,50 @@ select option {
   .code-sidebar .af-session-card:is(:hover, :focus-within):has(> .af-session-card__archive, > .af-session-card__rename) > .af-session-card__open { padding-right: 40px; }
   .code-sidebar .af-session-card:is(:hover, :focus-within):has(> .af-session-card__rename):has(> .af-session-card__archive) > .af-session-card__open { padding-right: 72px; }
 }
-/* Section headers: a quiet label row, not a raised band. */
+/* Section headers: a band on the raised surface (ui-surface-2), brighter than the sidebar and the rows
+   under it in the dark themes (in the light ones the same token is a faint shade, their form of a
+   raised band), edge to edge with a hairline above and below, open or folded (operator 2026-12-12:
+   "how come they don't have a brighter background color than the discussions themselves?"). web
+   0.15.13 had made them a transparent label row; until then they wore this surface as a framed row. */
 .code-sidebar .code-panel-header {
   border: 0;
-  background: transparent;
+  border-block: 1px solid var(--ui-border-1);
+  background: var(--ui-surface-2);
   color: var(--text-secondary);
   font-size: var(--font-size-sm, 12px);
   font-weight: 600;
   letter-spacing: 0.01em;
 }
-.code-sidebar .code-panel-header:hover { color: var(--text-primary); background: color-mix(in srgb, var(--text-primary) 4%, transparent); }
+/* Two folded sections touch: one hairline between them, not two. */
+.code-sidebar .code-panel[data-open="false"] + .code-panel > .code-panel-header { border-top-color: transparent; }
+.code-sidebar .code-panel-header:hover { color: var(--text-primary); background: color-mix(in srgb, var(--text-primary) 10%, transparent); }
 /* Each section its colour (operator 2026-11-08: "at least use some colors for the headers"), kit
    tokens only: Conversations the info blue, Automations the warning amber "Needs you" already uses.
-   The label keeps its colour on hover (only the background tints); the chevron follows at .85. */
+   On the band the title is the tone mixed with the theme's text colour (`--code-panel-title`), so it
+   reads at 4.5:1 or more in every shipped theme (the tones alone fall under 4.5:1 in the light themes
+   and in One Dark, Rose Pine, Solarized Dark); on hover, where the
+   band is stronger, the title is the text colour itself. The count pill wears the title's colour
+   inside a tone border, without a fill (its tinted fill took it under 4.5:1). The chevron follows at .85. */
 /* The kit tokens themselves: Code's --accent-blue / --accent-warning aliases live in ui/styles.css,
    which the workspace does not load. */
 .code-sidebar .code-panel-header[data-panel="conversations"] { --code-panel-tone: var(--info); }
 .code-sidebar .code-panel-header[data-panel="automations"] { --code-panel-tone: var(--warning); }
-.code-sidebar .code-panel-header[data-panel] .code-panel-toggle,
-.code-sidebar .code-panel-header[data-panel]:hover .code-panel-toggle { color: var(--code-panel-tone); }
+/* The tone's share of the title (the rest is the theme's text colour): as much as each shipped theme
+   allows at 4.6:1 on the band, at both sidebar backgrounds (desktop, phone drawer), computed from the
+   kit's theme.css (WEB-LOAD 2026-12-12): the dark themes keep most of their tone (85%); the light ones
+   60%; One Dark (its blue, 47% at most) and Everforest Light (34% at most) less. A theme added to the
+   kit gets the default of its group only through these lists: check it with first_load.spec.ts. */
+:root { --code-panel-tone-share: 85%; }
+:root.theme-light, :root.theme-solarized-light, :root.theme-catppuccin-latte, :root.theme-rose-pine-dawn, :root.theme-one-light { --code-panel-tone-share: 60%; }
+:root.theme-one-dark { --code-panel-tone-share: 45%; }
+:root.theme-everforest-light { --code-panel-tone-share: 30%; }
+.code-sidebar .code-panel-header[data-panel] { --code-panel-title: color-mix(in srgb, var(--code-panel-tone) var(--code-panel-tone-share), var(--text-primary)); }
+.code-sidebar .code-panel-header[data-panel]:hover { --code-panel-title: var(--text-primary); }
+.code-sidebar .code-panel-header[data-panel] .code-panel-toggle { color: var(--code-panel-title); }
 .code-sidebar .code-panel-header[data-panel] .code-panel-toggle > svg { color: currentColor; opacity: 0.85; }
 .code-sidebar .code-auto-badge {
-  background: var(--warning-subtle);
-  color: var(--warning);
+  background: transparent;
+  color: var(--code-panel-title, var(--warning));
   border: 1px solid var(--warning-border);
 }
 .code-sidebar .code-panel-toggle { min-height: 44px; padding-left: 12px; }

@@ -13,7 +13,7 @@ import { fetchConversationRuns } from "./conversation_paging";
 import { WORKFLOW_GONE, conversationRestore } from "./conversation_restore";
 import { AutomationsController, automationSections } from "./automations";
 import { NOTES_SESSION_NOTICE, isNotesAutomation, isNotesRun, isNotesRunInput, withoutNotesEntries, workflowBundleId } from "./notes_work";
-import { archivedConversationCount } from "./archived_conversations";
+import { archivedConversationCount, archivedCountExcludesNotes } from "./archived_conversations";
 import { ConversationCard, UNTITLED_CONVERSATION, conversationTitle, searchConversations } from "./sidebar_cards";
 
 const F = JSON.parse(readFileSync(join(__dirname, "fixtures/notes_background.json"), "utf8"));
@@ -186,6 +186,15 @@ describe("Conversations Archived · N", () => {
     expect(await archivedConversationCount({ ...F.runs, archived_sessions: 0 }, request)).toBe(0);
     expect(request).toHaveBeenCalledTimes(1);
     expect(await archivedConversationCount({ ...F.runs, archived_sessions: 4 }, vi.fn(async () => Promise.reject(new Error("down"))))).toBe(4);
+  });
+
+  it("a gateway that serves `session_totals` (0.21.0+) counts conversations only: its count, no second listing (WEB-LOAD 2026-12-12)", async () => {
+    const request = vi.fn(async () => F.runs);
+    const page = { ...F.runs, archived_sessions: 5, session_totals: { [CODE_SESSION]: { turns: 1, runs: 1 } } };
+    expect(archivedCountExcludesNotes(page)).toBe(true);
+    expect(archivedCountExcludesNotes({ ...F.runs, archived_sessions: 5 })).toBe(false);
+    expect(await archivedConversationCount(page, request)).toBe(5);
+    expect(request).not.toHaveBeenCalled();
   });
 });
 

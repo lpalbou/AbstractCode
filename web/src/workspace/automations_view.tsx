@@ -59,7 +59,7 @@ import type { RunWorkspace } from "./settings_panel";
 export function useAutomations(
   identity: string,
   available: boolean,
-  stream: { following: boolean; epoch: number } = { following: false, epoch: 0 },
+  stream: { following: boolean; epoch: number; staleAtFollow?: boolean } = { following: false, epoch: 0 },
 ): { ctl: AutomationsController; state: AutomationsState; nowMs: number } {
   const ctl = useMemo(() => new AutomationsController(codeAutomationsClient(), proxyAnswerWait(newId)), [identity]);
   const state = useSyncExternalStore(
@@ -85,10 +85,37 @@ export function useAutomations(
     const t = window.setInterval(() => void ctl.refresh(), AUTOMATIONS_POLL_MS);
     return () => window.clearInterval(t);
   }, [ctl, identity, available, visible, stream.following]);
+  // The epoch the stream's first catch-up ended on, when the list had already been read (or was being
+  // read) by then: that catch-up replays the history up to now, which the list already shows, so only a
+  // move past it reads the list again (reading it again re-read the list on every load, one more full
+  // computation on the gateway). Unless the catch-up went past the stream's head read before the lists
+  // (`staleAtFollow`, me_events.ts listsStaleAtFollow; or that head is unknown): an event recorded
+  // during the load, which the list may not hold, reads it once more (as useRefreshOnEvents does).
+  const baseline = useRef<{ ctl: AutomationsController; epoch: number } | null>(null);
+  useEffect(() => {
+    if (!stream.following) baseline.current = null;
+  }, [stream.following]);
   useEffect(() => {
     if (!identity || !available || !stream.following) return;
-    const t = window.setTimeout(() => void ctl.refresh(), stream.epoch ? 500 : 0);
-    return () => window.clearTimeout(t);
+    const before = baseline.current && baseline.current.ctl === ctl ? { ...baseline.current } : null;
+    let delay = 500;
+    if (!baseline.current || baseline.current.ctl !== ctl) {
+      const read = ctl.state.loaded || ctl.state.loading;
+      baseline.current = { ctl, epoch: stream.epoch };
+      if (read && !stream.staleAtFollow) return;
+      delay = 0;
+    } else if (stream.epoch <= baseline.current.epoch) return;
+    else baseline.current.epoch = stream.epoch;
+    let fired = false;
+    const t = window.setTimeout(() => {
+      fired = true;
+      void ctl.refresh();
+    }, delay);
+    return () => {
+      window.clearTimeout(t);
+      // A read cut short is asked again by the next run of this effect.
+      if (!fired) baseline.current = before;
+    };
   }, [ctl, identity, available, stream.following, stream.epoch]);
   return { ctl, state, nowMs };
 }

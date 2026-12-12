@@ -279,6 +279,63 @@ export class MeEventsFollower {
   }
 }
 
+/**
+ * The stream's position when the page starts reading its lists (`GET me/events?limit=0`: the `head`
+ * sequence, no events). Read BEFORE the conversation and automation lists, so every event at or
+ * below it is already in their answers: when the stream starts following (its catch-up runs once
+ * the workspace is ready), the lists are read again only if it went past that head. "unsupported":
+ * a gateway that refuses `limit=0` (a validation error, 400 or 422); "failed": no usable answer.
+ * Both read the lists again once at follow start, as before this read existed.
+ */
+export type EventsHead =
+  | { state: "reading" }
+  | { state: "known"; head: number }
+  | { state: "unsupported" }
+  | { state: "failed" };
+
+export async function readEventsHead(fetcher: FetchLike = (input, init) => fetch(input, { ...init, credentials: "same-origin" })): Promise<EventsHead> {
+  try {
+    const r = await fetcher(gatewayApiPath("me/events?limit=0"), { headers: { Accept: "application/json" } });
+    if (r.status === 400 || r.status === 422) return { state: "unsupported" };
+    if (!r.ok) return { state: "failed" };
+    const page = await r.json();
+    const head = Number(page?.head);
+    return Number.isSafeInteger(head) && head >= 0 ? { state: "known", head } : { state: "failed" };
+  } catch {
+    return { state: "failed" };
+  }
+}
+
+/**
+ * Whether the lists are read again when the stream starts following, its catch-up ending on
+ * `cursor`: only when it went past the head read before the lists (an event the lists may not
+ * hold); always when that head is not known.
+ */
+export function listsStaleAtFollow(head: EventsHead, cursor: number): boolean {
+  return head.state === "known" ? cursor > head.head : true;
+}
+
+/** `readEventsHead` once per sign-in (a new identity, or connected again), before the lists. */
+export function useEventsHead(identity: string, enabled: boolean): EventsHead {
+  const [value, setValue] = useState<{ key: string; head: EventsHead }>({ key: "", head: { state: "reading" } });
+  const key = enabled && identity ? identity : "";
+  useEffect(() => {
+    // Signed out: forgotten, so signing in again (the same account too) reads it again.
+    if (!key) {
+      setValue((v) => (v.key ? { key: "", head: { state: "reading" } } : v));
+      return;
+    }
+    let alive = true;
+    void readEventsHead().then((head) => {
+      if (alive) setValue({ key, head });
+    });
+    return () => {
+      alive = false;
+    };
+  }, [key]);
+  return key && value.key === key ? value.head : { state: "reading" };
+}
+
 /** One follower per signed-in identity; the tail runs only while the tab is visible. */
 export function useMeEvents(identity: string, enabled: boolean): { fold: AttentionFold; state: FollowState } {
   const visible = () => typeof document === "undefined" || document.visibilityState !== "hidden";

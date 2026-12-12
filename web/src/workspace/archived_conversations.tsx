@@ -43,10 +43,21 @@ export function archivedSessionCount(runs: unknown): number {
 }
 
 /**
- * The `Archived · N` count without AbstractNote's sessions (`notes_work.ts`): the gateway counts
- * every archived session and lists them only when asked, so when it counts any, the archived
- * listing (the one the footer opens) is read and its Notes sessions are taken off the count. A
- * failed read keeps the gateway's count.
+ * The page's `archived_sessions` already leaves AbstractNote's sessions out: a gateway that serves
+ * `session_totals` (0.21.0 and later) counts the archived sessions of the listed purpose, and Notes'
+ * sessions have their own purpose (`notes`) there. Its count is the footer's as served.
+ */
+export function archivedCountExcludesNotes(runs: unknown): boolean {
+  const totals = (runs as { session_totals?: unknown } | null)?.session_totals;
+  return Boolean(totals) && typeof totals === "object" && !Array.isArray(totals);
+}
+
+/**
+ * The `Archived · N` count without AbstractNote's sessions (`notes_work.ts`). A gateway older than
+ * 0.21.0 counts every archived session and lists them only when asked, so when it counts any, the
+ * archived listing (the one the footer opens) is read and its Notes sessions are taken off the
+ * count; a newer one already counts conversations only (archivedCountExcludesNotes) and nothing is
+ * read. A failed read keeps the gateway's count.
  */
 export async function archivedConversationCount(
   runs: unknown,
@@ -54,7 +65,7 @@ export async function archivedConversationCount(
   signal?: AbortSignal,
 ): Promise<number> {
   const served = archivedSessionCount(runs);
-  if (!served) return 0;
+  if (!served || archivedCountExcludesNotes(runs)) return served;
   try {
     const archived = await request(gatewayApiPath(ARCHIVED_COUNT_PATH), { signal });
     return Math.max(0, served - normalizeSessionSummaries(archived, {}, { purpose: "notes" }).length);

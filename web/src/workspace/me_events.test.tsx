@@ -2,7 +2,7 @@ import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 
-import { MeEventsFollower, emptyFold, foldEvent, needsYou, newResults, type UserEvent } from "./me_events";
+import { MeEventsFollower, emptyFold, foldEvent, listsStaleAtFollow, needsYou, newResults, readEventsHead, type UserEvent } from "./me_events";
 import { AutomationsSection, attentionBadgeTitle } from "./automations_view";
 
 const ev = (sequence: number, type: string, data: Record<string, any>): UserEvent => ({ type, sequence, data });
@@ -86,5 +86,31 @@ describe("the person's event stream (backlog 1047)", () => {
     expect(html).toContain(">3</span>");
     expect(html).toContain("1 waiting for you · 2 new");
     expect(attentionBadgeTitle(0, 1)).toBe("1 new");
+  });
+});
+
+describe("the stream's head before the lists (review 2026-12-12, item 2)", () => {
+  const answer = (status: number, body: unknown) => async () => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
+  it("reads me/events?limit=0: the head; a validation refusal is a gateway without it; anything else failed", async () => {
+    const asked: string[] = [];
+    const head = await readEventsHead(async (input) => {
+      asked.push(input);
+      return answer(200, { events: [], head: 10317, next_after: 0, more: false })();
+    });
+    expect(asked).toEqual(["api/gateway/me/events?limit=0"]);
+    expect(head).toEqual({ state: "known", head: 10317 });
+    expect(await readEventsHead(answer(422, { detail: [{ msg: "Input should be greater than or equal to 1" }] }))).toEqual({ state: "unsupported" });
+    expect(await readEventsHead(answer(400, { detail: "bad limit" }))).toEqual({ state: "unsupported" });
+    expect(await readEventsHead(answer(503, {}))).toEqual({ state: "failed" });
+    expect(await readEventsHead(answer(200, { events: [] }))).toEqual({ state: "failed" });
+    expect(await readEventsHead(async () => Promise.reject(new TypeError("offline")))).toEqual({ state: "failed" });
+  });
+
+  it("the lists are read again at follow start only past that head, or when it is not known", () => {
+    expect(listsStaleAtFollow({ state: "known", head: 100 }, 100)).toBe(false);
+    expect(listsStaleAtFollow({ state: "known", head: 100 }, 101)).toBe(true);
+    expect(listsStaleAtFollow({ state: "unsupported" }, 0)).toBe(true);
+    expect(listsStaleAtFollow({ state: "failed" }, 50)).toBe(true);
+    expect(listsStaleAtFollow({ state: "reading" }, 50)).toBe(true);
   });
 });
