@@ -1001,6 +1001,7 @@ test.describe("review round 4", () => {
     await page.goto(`${origin}/#session=sess-s&run=run-s`);
     await expect(gate(page)).toContainText("could not be found: Shared workflows: fixture 502");
     await gate(page).getByRole("button", { name: "Continue anyway" }).click();
+    await expect(gate(page)).toBeHidden();
     await composer(page).fill("continue");
     await composer(page).press("Enter");
     await page.waitForTimeout(800);
