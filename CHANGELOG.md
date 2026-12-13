@@ -7,8 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-- No download of the event history on a gateway that has `me/waits` (the gateway release after
-  0.29.0): at load the app asks it for the questions and approvals still waiting on you, and follows
+## [web 0.17.2] - 2026-12-13
+
+- No download of the event history on a gateway that has `me/waits` (AbstractGateway
+  0.30.0 and later): at load the app asks it for the questions and approvals still waiting on you, and follows
   the event stream from there. Before, every load read the whole retained history (up to ten
   requests of 1,000 events) to work them out. With an older gateway the history is read as before.
 - The "N new" figure of the Automations header is the sum of the counts the automation cards show,
