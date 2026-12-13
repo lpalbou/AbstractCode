@@ -88,7 +88,7 @@ export function AutomationWorkspacesLine(props: { request: WorkspaceRequest; con
   }, [props.request, props.connected, key, props.refreshKey]);
   if (!text) return null;
   return (
-    <span className="code-auto-header__workspaces" data-field="workspaces" title={text}>
+    <span className="code-auto-facts__workspaces" data-field="workspaces" title={text}>
       {text}
     </span>
   );

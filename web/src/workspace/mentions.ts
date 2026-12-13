@@ -23,7 +23,7 @@
 //
 // DOM-free: app.tsx wires these rules; mentions.test.ts checks them. Nothing here reads `@` out
 // of the message text (no-heuristics ruling): a mention is only ever a picked chip.
-import { uniqueMentions, type ChatAuthor, type ChatAvatarLook, type ChatMentionCandidate, type ChatMentionSent, type ChatMessageMention } from "../vendor/abstractchat/conversation.js";
+import { uniqueMentions, type ChatAuthor, type ChatAvatarLook, type ChatMentionCandidate, type ChatMentionSent, type ChatMessageMention } from "@abstractframework/panel-chat";
 import type { ChatMessage } from "@abstractframework/panel-chat";
 
 /** The sentence an older gateway gets (no mentions route): shown, chips disabled, never silent. */

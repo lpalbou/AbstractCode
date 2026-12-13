@@ -13,11 +13,13 @@ import React, { useEffect, useRef, useState } from "react";
 import { SettingsHelp } from "./settings_help";
 import {
   AutomationReviseForm,
+  automationEditSections,
   apiErrorText,
   isApiError,
   reviseChanges,
   type AutomationChanges,
   type AutomationDefinition,
+  type AutomationEditSection,
   type AutomationSummary,
   type AutomationTarget,
   type AutomationWorkflowPickerOptions,
@@ -182,6 +184,11 @@ export type AutomationDefinitionFormProps = {
   workflowPickerOptions?: AutomationWorkflowPickerOptions;
   /** The gateway's schedule preview (a calendar rule's line and next run are served, never computed here). */
   previewSchedule: PreviewSchedule;
+  /**
+   * A header chip asked for this section (`n` counts the asks): the form opens there, scrolled to it
+   * and with the focus on its first field. A section this form does not show is ignored.
+   */
+  openSection?: { section: AutomationEditSection; n: number } | null;
 };
 
 /** The automation's Workflow panel: the kit's Edit form (title, task, schedule, workflow, results), one Save. */
@@ -189,10 +196,12 @@ export function AutomationDefinitionForm(p: AutomationDefinitionFormProps): Reac
   const revision = p.definition.revision;
   const [formErrors, setFormErrors] = useState<string[]>([]);
   const setSave = p.settings.setSave;
+  const at = p.openSection && automationEditSections(p.summary, p.definition, { modelPicker: false }).has(p.openSection.section) ? p.openSection : null;
   return (
     <div className="code-automation-definition" data-revision={revision}>
       <AutomationReviseForm
-        key={`${p.summary.automation_id}:${revision}`}
+        key={`${p.summary.automation_id}:${revision}:${at ? `${at.section}:${at.n}` : "top"}`}
+        {...(at ? { openSection: at.section } : {})}
         summary={p.summary}
         definition={p.definition}
         busy={p.busy || p.disabled}

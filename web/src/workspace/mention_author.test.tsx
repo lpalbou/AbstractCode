@@ -4,7 +4,7 @@
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
-import { WorkflowChat } from "../vendor/abstractchat/conversation.js";
+import { WorkflowChat } from "@abstractframework/panel-chat";
 import { MENTIONS_UNAVAILABLE } from "./mentions";
 
 const base = { draft: "", onDraftChange() {}, onSend() {} };

@@ -154,8 +154,9 @@ jobs:
 
       # The spec waits on real timers (the 20 s "not answered yet" point among them): one retry and a
       # roomier per-test limit for a slower runner, for this job only (the repo config is unchanged).
+      # chat_behaviours: hidden failed runs, the jump buttons and "Not sent" with Retry (mocked gateway too).
       - name: Readiness gate e2e
-        run: npx playwright test e2e/readiness_gate.spec.ts e2e/first_load.spec.ts --retries=1 --timeout=120000
+        run: npx playwright test e2e/readiness_gate.spec.ts e2e/first_load.spec.ts e2e/chat_behaviours.spec.ts --retries=1 --timeout=120000
 
       - name: Keep the report
         if: always()

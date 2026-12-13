@@ -7,7 +7,7 @@ import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import type { ChatMessage } from "@abstractframework/panel-chat";
-import { WorkflowChat } from "../vendor/abstractchat/conversation.js";
+import { WorkflowChat } from "@abstractframework/panel-chat";
 import { mentionCard } from "./mention_card";
 import { entityMentionCards, entityStateSentence, sentMessageMentions, withSentMentions } from "./mentions";
 

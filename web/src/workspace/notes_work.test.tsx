@@ -7,7 +7,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import type { AutomationsClient } from "@abstractframework/ui-kit";
 
-import { sessionActivityFromRuns } from "../vendor/abstractsessions/session_cards.js";
+import { sessionActivityFromRuns } from "@abstractframework/ui-kit";
 import { normalizeSessionSummaries, normalizeWorkflowCatalog, resolveConversationWorkflow, withoutNotesSessions } from "./catalog";
 import { fetchConversationRuns } from "./conversation_paging";
 import { WORKFLOW_GONE, conversationRestore } from "./conversation_restore";

@@ -9,8 +9,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import { WORKSPACE_CHOOSER_TEXT as T } from "@abstractframework/ui-kit";
 
-import { NewAutomationDialog } from "./automations_view";
-import { AutomationHeaderBar } from "./automation_header";
+import { AutomationFacts, NewAutomationDialog } from "./automations_view";
 import { CodeWorkspaceFolders } from "./workspace_folders";
 import { automationSettingsChanges, automationRunPreferences } from "./automation_settings";
 import { AUTOMATION_WORKSPACES_TITLE, automationWorkspace, withAutomationWorkspace, workspaceSummary, workspacesLine } from "./automation_workspaces";
@@ -84,17 +83,12 @@ describe("An existing automation's workspaces", () => {
     expect(ro?.target?.input_data).not.toHaveProperty("workspace_allowed_paths");
   });
 
-  it("the header shows the one line and a Change workspaces icon that opens the Workspace panel", () => {
+  it("the page shows the one line under the header card and a Change workspaces icon that opens the Workspace panel", () => {
     const onEditWorkspaces = vi.fn();
     const html = renderToStaticMarkup(
-      <AutomationHeaderBar
+      <AutomationFacts
         summary={{ automation_id: "a1", title: "Sort photos", status: "active", revision: 2, workspace_root: "", trigger: { source_id: "schedule", source_version: 1, config: { every: "24h" } }, attention: { items: [], waits: [] }, occurrence_count: 0 } as any}
-        occurrences={[]}
-        triggerSources={[]}
-        busy={false}
-        onCommand={async () => {}}
-        onToggleActive={async () => {}}
-        onEdit={() => {}}
+        nowMs={0}
         onOpenFolder={() => {}}
         onCopyPath={async () => true}
         workspaces={<span data-field="workspaces">{workspacesLine(LINE)}</span>}
@@ -102,7 +96,7 @@ describe("An existing automation's workspaces", () => {
       />,
     );
     expect(html).toContain(`Workspaces: ${LINE}`);
-    expect(html).toMatch(/data-action="edit-workspaces" aria-label="Change workspaces"/);
+    expect(html).toMatch(/data-section="workspaces"[\s\S]*data-action="edit-workspaces" aria-label="Change workspaces"/);
   });
 
   it("the line is the kit title + the gateway's dry-run summary verbatim, cached per value", async () => {

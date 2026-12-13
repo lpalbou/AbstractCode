@@ -144,9 +144,10 @@ schedules), **Email result** and **Recipients**, each change one revision.
 | Edit | `e` | Opens the settings panels on the automation's definition (workflow, title, task, interval, context, tool approval; model, reasoning, MTP, limits, instructions; workspace; tools; skills). Each change is saved as a new revision and applies from the next run; the panels show **Revision N**. |
 | Archive | `a`, then `y` | Asks first, inline: "Archive “title”? It will not run again; its history stays readable." The automation stops and leaves the list; its history stays readable under the quiet **Archived · N** line at the end of the list, each with **Unarchive** (`Enter` on the line opens it, `Enter` or `u` on a row unarchives; it comes back paused). Archiving never deletes anything. |
 
-In the browser the switch and the buttons **Run now**, **Stop**, **Edit** and
-**Archive** live in the selected automation's header, beside its full timing line
-(`every 24 h · last 3 h ago · next in 14 h`). Sidebar cards use the same compact
+In the browser the switch and the buttons **Run now** (**Stop current** while a run is in
+progress), **Edit**, **Details** and **Archive…** live in the selected automation's header card,
+with its parameters as chips (schedule, next run and the others); on a short window the card is
+behind **Controls**, and the runs keep most of the page. Sidebar cards use the same compact
 AbstractUIC presentation as conversations: a regular two-line title, run count,
 compact cadence and the time until the next run. Paused automations say Paused.
 An amber outline and count badge mark unseen results; “Needs you” marks a human

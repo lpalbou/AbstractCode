@@ -8,7 +8,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import type { AutomationSummary, AutomationsClient } from "@abstractframework/ui-kit";
 
-import { AutomationHeaderBar } from "./automation_header";
+import { AutomationFacts } from "./automations_view";
 import { failedNotification } from "./last_notification";
 import { withServedSummaries } from "./served_summary";
 import { AutomationCard } from "./sidebar_cards";
@@ -23,21 +23,8 @@ const FAILED_TEXT = NOTICES.failed.text;
 
 const card = (s: AutomationSummary) =>
   renderToStaticMarkup(<AutomationCard summary={s} selected={false} busy={false} nowMs={NOW} onSelect={() => {}} />);
-const header = (s: AutomationSummary) =>
-  renderToStaticMarkup(
-    <AutomationHeaderBar
-      summary={s}
-      occurrences={[]}
-      triggerSources={[]}
-      busy={false}
-      nowMs={NOW}
-      onCommand={async () => ({})}
-      onToggleActive={async () => ({})}
-      onEdit={() => {}}
-      onOpenFolder={() => {}}
-      onCopyPath={async () => true}
-    />,
-  );
+const facts = (s: AutomationSummary) =>
+  renderToStaticMarkup(<AutomationFacts summary={s} nowMs={NOW} onOpenFolder={() => {}} onCopyPath={async () => true} />);
 const esc = (t: string) => t.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
 describe("last_notification (the last Email result)", () => {
@@ -50,9 +37,9 @@ describe("last_notification (the last Email result)", () => {
     );
   });
 
-  it("a failed notice: the header shows the same line", () => {
-    const html = header(withNotice(NOTICES.failed));
-    expect(html).toContain('class="code-notif-line code-auto-header__notif" data-field="last-notification" data-status="failed"');
+  it("a failed notice: the automation page shows the same line under its header card", () => {
+    const html = facts(withNotice(NOTICES.failed));
+    expect(html).toContain('class="code-notif-line code-auto-facts__notif" data-field="last-notification" data-status="failed"');
     expect(html).toContain(`<span class="af-chip__label">${FAILED_TEXT}</span>`);
     expect(html).toContain('<span class="code-notif-time">3 h ago</span>');
   });
@@ -60,7 +47,7 @@ describe("last_notification (the last Email result)", () => {
   it("a later successful send (the gateway's newest notice) clears the line; null or absent shows nothing", () => {
     for (const n of [NOTICES.sent, null, undefined]) {
       expect(card(withNotice(n))).not.toContain("last-notification");
-      expect(header(withNotice(n))).not.toContain("last-notification");
+      expect(facts(withNotice(n))).not.toContain("last-notification");
     }
     expect(card(withNotice(NOTICES.sent))).not.toContain("Email result");
   });

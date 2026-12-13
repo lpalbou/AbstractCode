@@ -27,6 +27,49 @@ export function movedNotice(text: string): string {
 }
 
 /**
+ * A message kept in the note above the message box (whole, until dismissed or signed out):
+ * - `moved`: a start held for the workspace, dropped because the person opened another conversation;
+ * - `failed`: a send that failed while its conversation was not on screen (the person opened another
+ *   one, or an automation page) (`reason`; `from` is where it was written: Open goes back there when
+ *   that conversation exists and is not the one open);
+ * - `stranded`: a message that could not be sent in a conversation that was never started, which the
+ *   person left (that conversation has no card to come back to).
+ */
+export type KeptMessage = {
+  /** `sent`: the gateway accepted it in its conversation after the person opened another one (said
+   * quietly, with the way back; never "Not sent"). */
+  kind: "moved" | "failed" | "stranded" | "sent";
+  text: string;
+  reason?: string;
+  from?: { sessionId: string; runId: string };
+};
+
+export function keptNotice(m: KeptMessage): string {
+  const text = m.text.trim();
+  if (m.kind === "sent") return `Sent in the conversation it was written in: “${text}”`;
+  if (m.kind === "failed") return `Not sent${m.reason ? ` (${m.reason.replace(/[.\s]+$/, "")})` : ""}: your message could not be sent. It was: “${text}”`;
+  if (m.kind === "stranded") return `Not sent: your message was written in a conversation that was never started, so it is kept here. It was: “${text}”`;
+  return movedNotice(text);
+}
+
+/** The note's list with one more message: one note per message (the same words replace their note). */
+export function keepMessage(list: readonly KeptMessage[], m: KeptMessage): KeptMessage[] {
+  return [...list.filter((k) => k.text.trim() !== m.text.trim()), m];
+}
+
+/**
+ * What of the message box a start takes: the box when the start's words are it (typed), or begin
+ * with it (typed, then spoken after it); nothing when they do not (a Retry of an earlier message, a
+ * queued turn), so what the person typed since stays in the box.
+ */
+export function boxTakenBy(text: string, box: string): string {
+  const b = box.trim();
+  if (!b) return "";
+  const t = text.trim();
+  return t === b || t.startsWith(`${b}\n`) ? box : "";
+}
+
+/**
  * The message box once a start has gone: only what the start took is cleared (`asked`: the box when
  * the start was asked). Whatever the person typed meanwhile stays.
  */

@@ -7,6 +7,58 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [web 0.18.0] - 2026-12-14
+
+Takes AbstractUIC panel-chat 0.9.18 and ui-kit 0.9.33 (the floors are raised).
+
+- An automation's page is the same automation conversation as in AbstractObserver and
+  AbstractAssistant: the kit's header card (title and state, **Active**, **Run now** or **Stop
+  current**, **Edit**, **Details**, **Archive…**, the parameters as chips, the flow named as your
+  workflow list names it), then its runs as a chat (AbstractUIC's automation page, the same in the three apps). A run's
+  footer gives its attempts ("Failed after 3 attempts") and its run id in the tooltip. The automation's folder (short name, **Open
+  folder**, **Copy path**), its **Workspaces** line and a failed **Email result** are one line under
+  the card. Each run's task ends with **Context**, **Discuss this run** (a dialog asks your first
+  message), **Files**, **Open run** and **Ledger**. The runs scroll on their own and always keep most
+  of the height: when the full header would leave them less than 55% of the page, the header is one
+  row (Back, title, state, **Controls**) and the card opens over the runs. The folder opens in a
+  dialog. **Edit** opens the **Agent** panel; a chip opens it at that field. The box at the bottom
+  opens a discussion of the latest run (its **Retry** is the same request, for the same run). The
+  **Occurrences** fold and the folder's fold are gone; the `abstractcode.automation.panels` key is no
+  longer read.
+- Earlier errors are hidden in the chats: on an automation's page, earlier failed runs with their
+  tasks, including the ones you have not seen yet. One line at the top of the thread says how many,
+  and how many of them are new ("28 failed runs hidden, 6 new · Show"), with **Show** / **Hide**. The
+  newest run always shows. The choice is shared by the conversation and the automation pages and
+  kept for your account in this browser (`abstractcode.chat_view.v1:<account>`), hidden by default.
+  The **N new** figures count the results you have not seen, failed runs included; hidden failed
+  runs count as seen once the line that counts them has been on your screen (the line keeps saying
+  "N new" until you leave the automation).
+- Every chat (the conversation, an automation's page, the Docs drawer) shows two round buttons at the
+  bottom right while you scroll, to go to the beginning or to the latest message.
+- A message that could not be sent stays in the conversation, marked **Not sent** with the reason,
+  **Retry** (sends it once more; what you typed since stays in the box), **Edit** and **Delete**,
+  instead of the red "Could not send this message" line under the box. It stays with the
+  conversation and the account it was written in: another account never sees it (it is still there
+  if the same account signs back in on that page). A message the gateway accepted after you opened
+  another conversation was sent: a quiet note says so, with **Open that conversation**. If
+  you opened another conversation before the refusal came, it is said where you are, in the note
+  above the message box (with **Open that conversation**); if you leave a conversation that was never
+  started while it holds one, its words move to that note (once per message, never one you deleted).
+  Unchanged: a message waiting for the
+  workspace is held, not failed; **Stop** or **Cancel** on it puts its words back in the box; one
+  dropped because you opened another conversation is quoted in its note and never sent. A spoken
+  message is sent the same way: refused, it is **Not sent** with **Retry** (said while the workspace is
+  being read, it waits as before and, if it still cannot go, its words come back to the box with the
+  reason).
+- Only your **Stop** stops a reply that is starting: signing out, or opening an automation, while a
+  message is starting no longer cancels its run (the conversation shows the turn when you come
+  back). A **Stop** pressed while a message was starting is still finished after a reload, by the
+  page of the account that pressed it, and never by another account's.
+- The conversation, the Docs drawer and the session cards come from the installed AbstractUIC
+  packages instead of copies under `web/src/vendor/` (removed with `npm run sync:conversation`,
+  `sync:sessions`, `sync:docs` and the build's snapshot check): the app no longer ships the chat
+  twice.
+
 ## [web 0.17.2] - 2026-12-13
 
 - No download of the event history on a gateway that has `me/waits` (AbstractGateway

@@ -9,7 +9,7 @@ import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { type ChatMessage } from "@abstractframework/panel-chat";
-import { WorkflowChat } from "../vendor/abstractchat/conversation.js";
+import { WorkflowChat } from "@abstractframework/panel-chat";
 import { foldRepeatedTurns, pendingMentionsFor, PENDING_MENTION_ID, sendMentions, withPendingMentions } from "./mentions";
 
 const LOOK = { style: "watch-halo", color: "#336699" };

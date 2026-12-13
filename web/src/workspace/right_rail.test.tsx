@@ -179,7 +179,7 @@ describe("automation settings = its definition", () => {
     expect(appSource).toContain("<AutomationDefinitionForm");
     expect(appSource).toMatch(/onRevise=\{\(changes, expected\) => automations\.revise\(automationDetail\.automationId, changes, expected\)\}/);
     // Edit on the automation header opens its Workflow panel (task, schedule, workflow).
-    expect(appSource).toMatch(/const openAutomationSettings = \(automationId: string\) => \{[\s\S]*?setRailPanel\("agent"\);/);
+    expect(appSource).toMatch(/const openAutomationSettings = \(automationId: string, section\?: AutomationEditSection\) => \{[\s\S]*?setRailPanel\("agent"\);/);
   });
 });
 

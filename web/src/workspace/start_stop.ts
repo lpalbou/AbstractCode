@@ -18,12 +18,17 @@ import { gatewayRequest, newId } from "./transport";
  * leaves, so the new run can never be its match), and when the start failed (the gateway refused
  * it, or the network cut it in a page still here).
  *
+ * A stop belongs to the account that pressed Stop (`owner`): it is acted on, and offered, only while
+ * that account is signed in, never for another account of the same tab.
+ *
  * Known limit: a run started in ANOTHER tab of the same conversation inside the window is a
  * candidate too (only a start id echoed by the gateway could tell them apart).
  */
 export type PendingStop = {
   id: string;
   sessionId: string;
+  /** The account that pressed Stop (the app's identity key). */
+  owner: string;
   /** When the Stop was pressed. */
   at: number;
   /** When the start left (the gateway may create the run any time after it). */
@@ -56,7 +61,7 @@ export function pendingStops(now = Date.now()): PendingStop[] {
   try {
     const list = JSON.parse(s.getItem(KEY) || "[]");
     return Array.isArray(list)
-      ? list.filter((p) => p && typeof p.id === "string" && typeof p.sessionId === "string" && typeof p.at === "number" && now - p.at < MAX_AGE_MS)
+      ? list.filter((p) => p && typeof p.id === "string" && typeof p.sessionId === "string" && typeof p.owner === "string" && typeof p.at === "number" && now - p.at < MAX_AGE_MS)
       : [];
   } catch {
     return [];
@@ -74,11 +79,11 @@ function save(list: PendingStop[]): void {
   }
 }
 
-/** Remember a Stop pressed while the conversation `sessionId` was starting a run; returns its id. */
-export function rememberStopWhileStarting(sessionId: string, sentAt?: number): string {
+/** Remember a Stop `owner` pressed while the conversation `sessionId` was starting a run; returns its id. */
+export function rememberStopWhileStarting(sessionId: string, owner: string, sentAt?: number): string {
   const id = newId();
   const at = Date.now();
-  save([...pendingStops(), { id, sessionId, at, sentAt: typeof sentAt === "number" ? Math.min(sentAt, at) : at }]);
+  save([...pendingStops(), { id, sessionId, owner, at, sentAt: typeof sentAt === "number" ? Math.min(sentAt, at) : at }]);
   return id;
 }
 
@@ -129,12 +134,23 @@ async function runsInWindow(p: PendingStop): Promise<Array<{ runId: string; crea
  * Returns the stops still waiting for their run (the caller tries again later) and those that
  * need the person's choice.
  */
-export async function finishPendingStops(now = () => Date.now()): Promise<{ waiting: number; choices: PendingStop[]; dropped: PendingStop[] }> {
+export async function finishPendingStops(
+  owner: string,
+  now = () => Date.now(),
+  /** The account signed in now: a cancel goes only while it is still `owner` (a sign-out and sign-in
+   * during a request never cancels under the next account; the stop stays for its owner). */
+  signedIn: () => string = () => owner,
+): Promise<{ waiting: number; choices: PendingStop[]; dropped: PendingStop[] }> {
+  const still = () => signedIn() === owner;
   const dropped: PendingStop[] = [];
-  for (const p of pendingStops()) {
+  // No account, no stop to finish (a stop is always written with its account).
+  if (!owner) return { waiting: 0, choices: [], dropped };
+  // Only the signed-in account's stops: another account's are left for it (and age out).
+  for (const p of pendingStops().filter((q) => q.owner === owner)) {
     if (p.candidates) continue; // the person decides
     try {
       if (p.runId) {
+        if (!still()) break;
         await cancelStartedRun(p.runId);
         forgetStopWhileStarting(p.id);
         continue;
@@ -143,6 +159,7 @@ export async function finishPendingStops(now = () => Date.now()): Promise<{ wait
       // The list took time: the person may have sent again meanwhile (the stop was dropped then),
       // and a run listed now may be that new one. Act only on a stop that is still pending.
       if (!stillPending(p.id)) continue;
+      if (!still()) break;
       if (runs.length === 1) {
         await cancelStartedRun(runs[0].runId);
         forgetStopWhileStarting(p.id);
@@ -157,6 +174,6 @@ export async function finishPendingStops(now = () => Date.now()): Promise<{ wait
       /* kept: tried again */
     }
   }
-  const left = pendingStops();
+  const left = pendingStops().filter((p) => p.owner === owner);
   return { waiting: left.filter((p) => !p.candidates).length, choices: left.filter((p) => Boolean(p.candidates)), dropped };
 }

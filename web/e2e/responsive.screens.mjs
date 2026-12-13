@@ -232,18 +232,16 @@ export default {
         await press(page, page.locator(".code-automation-item", { hasText: AUTOMATION_TITLE }).locator(".af-session-card__open").first(), "automation row");
         const main = page.locator(".code-automation-main");
         await main.waitFor({ state: "visible", timeout: 15000 });
-        await main.locator(".af-auto-occ").first().waitFor({ state: "visible", timeout: 30000 }).catch(() => {});
-        const approve = main.getByRole("button", { name: "Approve" }).first();
+        await main.locator('[data-foot="task"]').first().waitFor({ state: "visible", timeout: 30000 }).catch(() => {});
+        const approve = main.locator(".pc-workflow-interaction").getByRole("button", { name: "Allow", exact: true });
         if (await approve.isVisible({ timeout: 3000 }).catch(() => false)) {
           await approve.click();
           await page.waitForTimeout(1500);
         }
-        await main.getByRole("region", { name: "Automation folder" }).waitFor({ state: "visible", timeout: 15000 }).catch(() => {});
-        await main.evaluate((el) => el.querySelector(".code-auto-main-body")?.scrollTo(0, 0));
       },
     },
     {
-      // The selected automation's first occurrence (its trigger + answer transcript) scrolled into view.
+      // The selected automation's first run (its task + answer in the shared thread) scrolled into view.
       name: "automation-occurrence",
       settle: 900,
       async run(page) {
@@ -254,7 +252,7 @@ export default {
           await press(page, page.locator(".code-automation-item", { hasText: AUTOMATION_TITLE }).locator(".af-session-card__open").first(), "automation row");
           await main.waitFor({ state: "visible", timeout: 15000 });
         }
-        const occ = main.locator(".af-auto-occ").first();
+        const occ = main.locator('[data-foot="task"]').first();
         await occ.waitFor({ state: "visible", timeout: 30000 }).catch(() => {});
         await occ.scrollIntoViewIfNeeded().catch(() => {});
       },

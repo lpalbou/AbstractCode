@@ -1,4 +1,4 @@
-import { sessionActivityFromRuns, type SessionActivity } from "../vendor/abstractsessions/session_cards.js";
+import { sessionActivityFromRuns, type SessionActivity } from "@abstractframework/ui-kit";
 import { iterationLimitDefaultFrom, type IterationLimitDefault, sessionToolPolicyCapability, normalizeToolCatalog as kitToolCatalog, toolCatalogWarnings, type SessionToolPolicyCapability, type ToolCatalogItem } from "@abstractframework/ui-kit";
 import {
   executableWorkflowsPath,

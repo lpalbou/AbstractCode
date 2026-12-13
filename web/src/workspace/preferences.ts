@@ -1,3 +1,4 @@
+import { useCallback, useState } from "react";
 import { normalizeSpeculationValue } from "@abstractframework/ui-kit";
 import { DEFAULT_PREFERENCES, type RunPreferences } from "./settings_panel";
 import { normalizeStreamReplies } from "./stream_replies";
@@ -54,4 +55,53 @@ export function writePreferences(identity: string, value: RunPreferences): void 
   } catch {
     /* In-memory settings remain usable. */
   }
+}
+
+/**
+ * Earlier errors in the chats (the main conversation and the automation page): shown or hidden,
+ * one choice per account in this browser, hidden by default (operator 2026-12-13: "by default, we
+ * should hide the errors with a toggle to show/hide them"). A view choice, not a run setting: kept
+ * apart from the run preferences above, which also describe an automation's definition.
+ */
+export function chatViewKey(identity: string): string {
+  return `abstractcode.chat_view.v1:${identity}`;
+}
+
+/** The stored choice; false (hidden) when signed out, never chosen, or unreadable. */
+export function readShowErrors(identity: string): boolean {
+  if (!identity) return false;
+  try {
+    const saved: unknown = JSON.parse(localStorage.getItem(chatViewKey(identity)) || "{}");
+    return Boolean(saved) && typeof saved === "object" && (saved as { showErrors?: unknown }).showErrors === true;
+  } catch {
+    return false;
+  }
+}
+
+export function writeShowErrors(identity: string, show: boolean): void {
+  if (!identity) return;
+  try {
+    localStorage.setItem(chatViewKey(identity), JSON.stringify({ showErrors: show }));
+  } catch {
+    /* The choice still applies for this page view. */
+  }
+}
+
+/** The choice of the signed-in account, and its setter (it writes at once; another account reads its own). */
+export function useShowErrors(identity: string): [boolean, (show: boolean) => void] {
+  const [state, setState] = useState(() => ({ identity, show: readShowErrors(identity) }));
+  // Another account: its own choice, read once (the render that sees it).
+  let show = state.show;
+  if (state.identity !== identity) {
+    show = readShowErrors(identity);
+    setState({ identity, show });
+  }
+  const set = useCallback(
+    (next: boolean) => {
+      writeShowErrors(identity, next);
+      setState({ identity, show: next });
+    },
+    [identity],
+  );
+  return [show, set];
 }

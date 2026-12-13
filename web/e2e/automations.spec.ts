@@ -1,4 +1,4 @@
-import { openWorkspaceSection, openWorkflowInputs, closeWorkspaceDrawer } from "./drawer_navigation";
+import { automationHeader, openWorkspaceSection, openWorkflowInputs, closeWorkspaceDrawer } from "./drawer_navigation";
 import { expect, test, type Page } from "@playwright/test";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
@@ -86,33 +86,38 @@ test("creates, runs, approves, browses, discusses and archives an automation", a
   await expect(row.getByRole("switch")).toHaveCount(0);
   await expect(row.locator('[data-field="cadence"]')).toHaveText(/^(\d+[smhd]|Daily|Weekly|Monthly|Once)$/);
 
-  // The first run starts now and parks on a typed tool approval.
+  // The first run starts now and parks on a typed tool approval: the shared thread's approval panel
+  // (the page is the kit's header card and panel-chat's AutomationChat since web 0.17.3).
   const main = page.locator(".code-automation-main");
-  await expect(main.getByRole("button", { name: "Approve" }).first()).toBeVisible({ timeout: 30_000 });
+  const approval = main.locator(".pc-workflow-interaction");
+  await expect(approval.getByRole("button", { name: "Allow", exact: true })).toBeVisible({ timeout: 30_000 });
   await expect(page.locator(".code-breadcrumb")).toContainText(title);
   await capture(page, "automation-approval");
-  await main.getByRole("button", { name: "Approve" }).first().click();
-  await expect(main.locator('.af-auto-occ[data-index="1"] .af-auto-turn__status')).toHaveText("completed", { timeout: 30_000 });
+  await approval.getByRole("button", { name: "Allow", exact: true }).click();
+  await expect(approval).toHaveCount(0, { timeout: 30_000 });
+  await expect(main.locator(".pc-chat-item--live")).toHaveCount(0, { timeout: 30_000 });
 
-  // The run's ledger opens through this app's proxy, never as a raw gateway link.
-  const occ1 = main.locator('.af-auto-occ[data-index="1"]');
-  await occ1.getByText("Run details").click();
-  const [ledgerTab] = await Promise.all([page.waitForEvent("popup"), occ1.locator('[data-action="open-ledger-json"]').click()]);
+  // The run's ledger opens through this app's proxy, never as a raw gateway link (run #1's task footer).
+  const run1 = main.locator('[data-foot="task"][data-run-index="1"]');
+  const [ledgerTab] = await Promise.all([page.waitForEvent("popup"), run1.locator('[data-action="open-ledger-json"]').click()]);
   await ledgerTab.waitForLoadState();
   expect(await ledgerTab.evaluate(() => document.contentType)).toBe("application/json");
   expect(await ledgerTab.evaluate(() => location.protocol)).toBe("blob:");
   await ledgerTab.close();
 
   // Run now works again (a second run, again waiting for approval) — then deny it.
-  await main.getByRole("button", { name: "Run now", exact: true }).click();
-  await expect(main.locator('.af-auto-occ[data-index="2"]')).toBeVisible({ timeout: 30_000 });
-  await expect(main.locator('.af-auto-occ[data-index="2"]').getByRole("button", { name: "Deny" })).toBeVisible({ timeout: 30_000 });
-  await main.locator('.af-auto-occ[data-index="2"]').getByRole("button", { name: "Deny" }).click();
-  await expect(main.locator('.af-auto-occ[data-index="2"] .af-auto-turn__status')).not.toHaveText(/waiting|running/, { timeout: 30_000 });
+  await (await automationHeader(page)).getByRole("button", { name: "Run now", exact: true }).click();
+  await expect(main.locator('[data-foot="task"][data-run-index="2"]')).toBeVisible({ timeout: 30_000 });
+  await expect(approval.getByRole("button", { name: "Deny", exact: true })).toBeVisible({ timeout: 30_000 });
+  await approval.getByRole("button", { name: "Deny", exact: true }).click();
+  await expect(approval).toHaveCount(0, { timeout: 30_000 });
+  await expect(main.locator(".pc-chat-item--live")).toHaveCount(0, { timeout: 30_000 });
 
-  // The folder is the automation's workspace_root, browsed through the gateway
-  // with the shared WorkspaceBrowser.
-  const folder = main.getByRole("region", { name: "Automation folder" });
+  // The folder is the automation's workspace_root, browsed through the gateway with the shared
+  // WorkspaceBrowser: the facts line's open-folder icon shows it (round 4: short name, no full path).
+  await (await automationHeader(page)).locator('.code-auto-facts [data-action="open-folder"]').click();
+  // The folder opens in a dialog (it never takes height from the runs).
+  const folder = page.getByRole("region", { name: "Automation folder" });
   await expect(folder).toBeVisible();
   await expect(folder.locator('[data-path="fixture-tool-approval.txt"]')).toBeVisible({ timeout: 15_000 });
   // Round 4: a click on the name previews the file in place with the kit's shared viewer
@@ -125,14 +130,19 @@ test("creates, runs, approves, browses, discusses and archives an automation", a
   await expect(viewer.locator('[data-action="download-file"]')).toBeVisible();
   await viewer.locator('[data-action="close-preview"]').click();
   await expect(viewer).toHaveCount(0);
-  // The header's open-folder icon opens the same folder pane (round 4: short name, no full path).
-  await main.locator('.code-auto-header [data-action="open-folder"]').click();
-  await expect(main.getByRole("region", { name: "Automation folder" })).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(folder).toHaveCount(0);
+  // A run's Files shows that run's folder in the same dialog.
+  await run1.locator('[data-action="open-workspace"]').click();
+  await expect(page.getByRole("region", { name: "Run #1 folder" })).toBeVisible();
+  await page.keyboard.press("Escape");
 
-  // Discuss run #1: the fork opens as THIS app's conversation, in place.
-  await main.locator('.af-auto-occ[data-index="1"] [data-action="discuss"]').click();
-  await main.getByLabel("Your message").fill("What did run 1 write?");
-  await main.getByRole("button", { name: "Start discussion" }).click();
+  // Discuss run #1 (its task footer, then the dialog's first message): the fork opens as THIS app's
+  // conversation, in place.
+  await run1.locator('[data-action="discuss"]').click();
+  const discuss = page.getByRole("dialog", { name: "Discuss this run · Run #1" });
+  await discuss.getByLabel("Your message").fill("What did run 1 write?");
+  await discuss.getByRole("button", { name: "Start discussion" }).click();
   await expect(page.locator(".code-automation-main")).toHaveCount(0);
   await expect(page.locator(".code-breadcrumb")).toContainText("Conversations");
   await expect(page.getByText("What did run 1 write?").first()).toBeVisible({ timeout: 15_000 });
@@ -143,9 +153,10 @@ test("creates, runs, approves, browses, discusses and archives an automation", a
 
   // Archive: asks first; then hidden from the list, history kept (the `Archived · N` footer, R5).
   await row.locator(".af-session-card__open").click();
-  await main.getByRole("button", { name: "Archive", exact: true }).click();
-  await main.locator('[data-action="archive-confirm"]').click();
-  await expect(main.locator('.code-auto-header [data-field="result"]')).toHaveText("Automation archived.");
+  const head = await automationHeader(page);
+  await head.locator('.af-auto-headcard [data-action="archive"]').click();
+  await head.locator('[data-action="archive-confirm"]').click();
+  await expect(head.locator(".af-auto-headcard .af-auto__notice")).toHaveText("Archive requested.");
   await expect(row).toHaveCount(0, { timeout: 15_000 });
   const archivedFooter = page.locator('.code-archived[data-section="archived"][data-list="automations"]');
   await expect(archivedFooter.locator(".code-archived-toggle")).toHaveText(/^Archived · \d+$/);
@@ -153,17 +164,16 @@ test("creates, runs, approves, browses, discusses and archives an automation", a
   const archivedRow = archivedFooter.locator(".code-archived-row", { hasText: title });
   await expect(archivedRow.locator('[data-action="unarchive"]')).toBeVisible();
   await archivedRow.locator(".code-archived-name").click();
-  await expect(main.locator('.af-auto-occ[data-index="1"]')).toBeVisible();
+  await expect(main.locator('[data-foot="task"][data-run-index="1"]')).toBeVisible();
   expect(errors).toEqual([]);
 });
 
-// DESIGN §12 (space on phones): the automation detail's own lists (occurrences, folder) are
-// disclosures, open by default and remembered per viewer; at phone width the detail is flat
-// (no card around an occurrence) and a fact shares one line with its label.
-test("the automation detail's lists collapse, stay collapsed after a reload, and use the phone width", async ({ page }) => {
+// DESIGN §12 (space on phones): the page is the kit's header card over the shared chat thread; at phone
+// width the thread is the one scroll surface and keeps most of the height, and the card fits the width.
+test("the automation page at phone width: the runs keep most of the height, the header card fits", async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await signIn(page);
-  const title = `E2E lists ${Date.now()}`;
+  const title = `E2E phone ${Date.now()}`;
   await chooseWorkflow(page, "Native tool approval");
   await page.locator(".code-mobile-nav").click();
   await page.getByRole("button", { name: "New automation" }).click();
@@ -174,37 +184,15 @@ test("the automation detail's lists collapse, stay collapsed after a reload, and
   await expect(dialog).toBeHidden();
 
   const main = page.locator(".code-automation-main");
-  await expect(main.locator(".af-auto-occ").first()).toBeVisible({ timeout: 30_000 });
-  const occToggle = main.locator("#code-detail-occurrences-toggle");
-  const folderToggle = main.locator("#code-detail-folder-toggle");
-  await expect(occToggle).toHaveAttribute("aria-expanded", "true");
-  await expect(folderToggle).toHaveAttribute("aria-expanded", "true");
-  // The header sits right before the kit's timeline and names it.
-  expect(await occToggle.evaluate((el) => el.parentElement?.nextElementSibling?.id)).toBe("code-detail-occurrences");
-  expect((await occToggle.boundingBox())!.height).toBeGreaterThanOrEqual(32);
-
-  // Phone width: an occurrence is a flat section; the header (round 4) fits the width.
-  const occ = main.locator(".af-auto-occ").first();
-  expect(await occ.evaluate((el) => getComputedStyle(el).borderLeftWidth)).toBe("0px");
-  const header = main.locator(".code-auto-header");
-  await expect(header.locator('[data-field="timing"]')).toBeVisible();
-  expect(await header.evaluate((el) => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
-
-  await occToggle.click();
-  await expect(occToggle).toHaveAttribute("aria-expanded", "false");
-  await expect(main.locator(".af-auto__timeline")).toBeHidden();
-  await folderToggle.click();
-  await expect(main.getByRole("region", { name: "Automation folder" })).toBeHidden();
-
-  // Remembered per viewer: reopen the same automation after a reload.
-  await page.reload({ waitUntil: "domcontentloaded" });
-  await page.locator(".code-mobile-nav").click();
-  await page.locator(".code-automation-item", { hasText: title }).locator(".af-session-card__open").click();
-  await expect(main.locator("#code-detail-occurrences-toggle")).toHaveAttribute("aria-expanded", "false");
-  await expect(main.locator(".af-auto__timeline")).toBeHidden();
-  await expect(main.locator("#code-detail-folder-toggle")).toHaveAttribute("aria-expanded", "false");
-  await main.locator("#code-detail-occurrences-toggle").click();
-  await expect(main.locator(".af-auto__timeline")).toBeVisible();
+  await expect(main.locator('[data-foot="task"][data-run-index="1"]')).toBeVisible({ timeout: 30_000 });
+  expect(await main.evaluate((el) => el.scrollHeight <= el.clientHeight + 1)).toBe(true);
+  // The runs keep most of the page: on a phone the header is the compact row; its card opens over them.
+  expect(await main.evaluate((el) => (el.querySelector(".pc-chat-thread") as HTMLElement).clientHeight / el.clientHeight)).toBeGreaterThanOrEqual(0.5);
+  if ((await main.locator(".pc-automation-view").getAttribute("data-header")) === "compact") await main.locator('[data-action="toggle-header"]').click();
+  const card = main.locator(".af-auto-headcard");
+  await expect(card).toBeVisible();
+  expect(await card.evaluate((el) => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
+  await capture(page, "automation-phone");
 });
 
 
@@ -230,7 +218,7 @@ test("creates and edits a custom growing context budget", async ({ page }) => {
   await expect(row).toBeVisible();
   const main = page.locator(".code-automation-main");
   // Round 5: Edit opens the rail's Workflow panel on this automation; its definition form holds the context.
-  await main.getByRole("button", { name: "Edit", exact: true }).click();
+  await (await automationHeader(page)).getByRole("button", { name: "Edit", exact: true }).click();
   const settings = page.locator("#code-rail-panel-agent");
   const editBudget = settings.getByRole("spinbutton", { name: /Max growing context/ });
   await expect(editBudget).toHaveValue("30000");
@@ -246,7 +234,7 @@ test("creates and edits a custom growing context budget", async ({ page }) => {
   await page.reload();
   await expect(row).toBeVisible();
   await row.locator(".af-session-card__open").click();
-  await main.getByRole("button", { name: "Edit", exact: true }).click();
+  await (await automationHeader(page)).getByRole("button", { name: "Edit", exact: true }).click();
   await expect(editBudget).toHaveValue("20000");
   await editBudget.scrollIntoViewIfNeeded();
   await capture(page, "automation-growing-context-budget");

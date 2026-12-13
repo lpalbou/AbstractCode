@@ -1,4 +1,4 @@
-import { isConversationTurn } from "../vendor/abstractsessions/session_cards.js";
+import { isConversationTurn } from "@abstractframework/ui-kit";
 import { isNotesRun } from "./notes_work";
 import type { SpeculationValue } from "@abstractframework/ui-kit";
 import {

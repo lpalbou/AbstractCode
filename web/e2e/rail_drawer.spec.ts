@@ -9,7 +9,7 @@ import http from "node:http";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { createCodeServer } from "../bin/server.js";
-import { openWorkspaceSection, RAIL_PANELS, railTab } from "./drawer_navigation";
+import { automationHeader, openWorkspaceSection, RAIL_PANELS, railTab } from "./drawer_navigation";
 
 const gateway = process.env.ABSTRACTCODE_E2E_GATEWAY_URL || "http://127.0.0.1:18781";
 const origin = process.env.ABSTRACTCODE_E2E_URL || "http://127.0.0.1:18782";
@@ -291,8 +291,7 @@ test("automation selected: every settings panel edits its definition and saves a
   await conversationWorkflow.locator(".af-rail__body").evaluate((el) => { el.scrollTop = el.scrollHeight; });
   await railTab(page, "Workflow").click(); // folded while the automation loads (its scroll position is kept)
   await page.locator(".code-sidebar").getByText(created.summary.title, { exact: true }).first().click();
-  await expect(page.locator(".code-auto-header")).toBeVisible();
-  await page.locator('.code-auto-header [data-action="edit"]').click();
+  await (await automationHeader(page)).locator('.af-auto-headcard [data-action="edit"]').click();
   const workflow = page.locator("#code-rail-panel-agent");
   await expect(workflow).toBeVisible();
   await expect(workflow.locator(".code-automation-definition")).toBeInViewport();

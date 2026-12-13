@@ -7,6 +7,11 @@
 // list fails, what a later wait does, what a failure does when the gateway comes back, and what a read
 // that never answers does.
 //
+// A send that fails is shown by panel-chat: the banner "Could not send this message … Try again" up to
+// 0.9.16, the person's message marked "Not sent" with Retry from 0.9.17. `sendFailure` matches both,
+// so every "no failure" expectation below still fails if the original refusal came back, whichever
+// kit the vendored conversation is.
+//
 // This spec owns its gateway: every gateway request the page makes is answered here, in the browser
 // (page.route), so no gateway process is needed and any answer can be held back, failed or changed. It
 // serves the built app (dist/, run `npm run build` first) with its own `node bin/cli.js` on a free port.
@@ -195,7 +200,9 @@ async function mockGateway(page: Page, options: { hold?: string[]; fail?: Record
 const SHOTS = process.env.READINESS_SHOTS || join(WEB, "e2e", "artifacts");
 const shot = (name: string) => join(SHOTS, `readiness-${name}.png`);
 const composer = (page: Page) => page.locator(".code-conversation .pc-composer textarea");
-const sendFailure = (page: Page) => page.locator(".pc-workflow-chat__error");
+const sendFailure = (page: Page) => page.locator(".code-conversation .pc-workflow-chat__error, .code-conversation .pc-chat-item--unsent");
+/** A message marked "Not sent" (panel-chat 0.9.17's presentation of a send that failed). */
+const notSent = (page: Page) => page.locator(".code-conversation .pc-chat-item--unsent");
 const composerWait = (page: Page) => page.locator(".code-composer-wait");
 const gate = (page: Page) => page.getByRole("dialog", { name: /^(Getting AbstractCode ready|AbstractCode is not ready)$/ });
 const hint = (page: Page) => page.locator(".code-welcome-hint");
@@ -815,6 +822,23 @@ test.describe("a message started while the workspace waits (held start, review r
     expect(gateway.starts).toHaveLength(1);
   });
 
+  test("spoken when ready and refused: the spoken words are 'Not sent' with Retry, Retry sends them once (V11)", async ({ page }) => {
+    await fakeMicrophone(page);
+    const gateway = await mockGateway(page);
+    await page.goto(origin);
+    await readyNow(page);
+    gateway.by.set("POST runs/start", { status: 503, body: { detail: "The gateway is restarting." } });
+    await speak(page, gateway, "said and refused");
+    await expect(notSent(page)).toHaveCount(1);
+    await expect(notSent(page)).toContainText("said and refused");
+    await expect(composer(page)).toHaveValue("");
+    await expect(page.locator(".code-conversation .code-alert")).toHaveCount(0);
+    gateway.by.delete("POST runs/start");
+    await notSent(page).getByRole("button", { name: "Retry" }).click();
+    await expect.poll(() => prompts(gateway).filter((p) => p.endsWith(":said and refused")).length).toBe(1);
+    await expect(notSent(page)).toHaveCount(0);
+  });
+
   test("Stop in the composer cancels it: nothing is sent when the wait ends (V4)", async ({ page }) => {
     await fakeMicrophone(page);
     const gateway = await mockGateway(page, { hold: [`runs/${RUN}/input_data`], extra: { ...RUN_PATHS } });
@@ -827,6 +851,7 @@ test.describe("a message started while the workspace waits (held start, review r
     gateway.release(`runs/${RUN}/input_data`);
     await page.waitForTimeout(2000);
     expect(gateway.starts).toEqual([]);
+    await expect(sendFailure(page)).toHaveCount(0);
   });
 
   test("the note's Cancel cancels it (V3)", async ({ page }) => {
@@ -837,9 +862,10 @@ test.describe("a message started while the workspace waits (held start, review r
     await openA(page);
     await speak(page, gateway, "cancel me");
     await composerWait(page).getByRole("button", { name: "Cancel" }).click();
-    // A cancel the person asked for is not an error: no red alert; the words are back in the box.
+    // A cancel the person asked for is not an error: no red alert, no "Not sent"; the words are back in the box.
     await expect(composer(page)).toHaveValue("cancel me");
     await expect(page.locator(".code-conversation .code-alert")).toHaveCount(0);
+    await expect(sendFailure(page)).toHaveCount(0);
     gateway.release(`runs/${RUN}/input_data`);
     await page.waitForTimeout(2000);
     expect(gateway.starts).toEqual([]);
@@ -862,9 +888,12 @@ test.describe("a message started while the workspace waits (held start, review r
     await page.waitForTimeout(1500);
     expect(gateway.starts).toEqual([]);
     await expect(unsentNotes(page)).toContainText("word59");
+    // A start dropped because the person moved on is not a failed send: no "Not sent" here or in A.
+    await expect(sendFailure(page)).toHaveCount(0);
     // Kept across another switch, until dismissed; it can be put back in the message box.
     await page.evaluate(([s, r]) => { window.location.hash = `session=${s}&run=${r}`; }, [SESSION, RUN]);
     await expect(unsentNotes(page)).toHaveCount(1);
+    await expect(sendFailure(page)).toHaveCount(0);
     await unsentNotes(page).getByRole("button", { name: "Put in the message box" }).click();
     await expect(composer(page)).toHaveValue(long);
     await expect(unsentNotes(page)).toHaveCount(0);
@@ -896,7 +925,11 @@ test.describe("a message started while the workspace waits (held start, review r
     await speak(page, gateway, "said without tools");
     await page.waitForTimeout(1500);
     expect(gateway.starts).toEqual([]);
+    // A spoken message is sent without the message box: its refusal is said, and its words are back in
+    // the box (panel-chat's "Not sent" follows the message box's own send).
     await expect(page.locator(".code-alert")).toContainText("could not read what a turn needs");
+    await expect(composer(page)).toHaveValue("said without tools");
+    await expect(notSent(page)).toHaveCount(0);
   });
 
   test("a start that re-reads a failed conversation, then another one is opened: nothing sent (V9)", async ({ page }) => {
@@ -1069,6 +1102,7 @@ test.describe("review round 4", () => {
     await expect(page.locator(".af-topbar__identity--menu")).toContainText("someone-else");
     await readyNow(page);
     await expect(unsentNotes(page)).toHaveCount(0);
+    await expect(notSent(page)).toHaveCount(0);
     await expect(page.getByText("my private note")).toHaveCount(0);
     expect(gateway.starts).toEqual([]);
   });
@@ -1153,6 +1187,7 @@ test.describe("review round 6", () => {
     await expect(composer(page)).toHaveValue("");
     await expect(page.getByText("account A's words")).toHaveCount(0);
     await expect(page.locator(".code-conversation .code-alert")).toHaveCount(0);
+    await expect(sendFailure(page)).toHaveCount(0);
     expect(gateway.starts).toEqual([]);
   });
 

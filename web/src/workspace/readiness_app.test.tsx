@@ -55,7 +55,7 @@ vi.mock("./use_workspace_catalog", async (original) => ({
   useWorkspaceCatalog: () => fake.catalog,
 }));
 // `running`: the open run (its id) is under way, as the session's view says.
-vi.mock("../vendor/abstractchat/conversation.js", async (original) => {
+vi.mock("@abstractframework/panel-chat", async (original) => {
   const chat = await original<any>();
   return {
     ...chat,
@@ -225,7 +225,9 @@ describe("after the first readiness (the gate latched)", () => {
     fake.account = accountChoice(null);
     const view = frame();
     expect(view.html).toMatch(/<span class="code-composer-wait" role="status">Workspace policy: HTTP 403<button type="button">Retry<\/button><\/span>/);
+    // No send failure of any presentation: the banner (panel-chat 0.9.15) or a "Not sent" message (0.9.17).
     expect(view.html).not.toContain("pc-workflow-chat__error");
+    expect(view.html).not.toContain("pc-chat-item--unsent");
   });
 
   it("a gateway that lists workflows but has no default says so, not 'Register a workflow' (D1)", () => {
