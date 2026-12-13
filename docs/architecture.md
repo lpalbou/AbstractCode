@@ -176,20 +176,17 @@ client. See [`../CONTRIBUTING.md`](../CONTRIBUTING.md).
 - **Shared browser components come from AbstractUIC.** `web/` consumes the
   AbstractUIC packages (`ui-kit`, `panel-chat`, `app-server`, the monitors) from
   the npm registry, without sibling-checkout aliases, so the checkout builds
-  independently. The conversation (with the Avatar view), the session and
-  automation cards, and the Docs assistant drawer are AbstractUIC's exported
-  builds vendored under `web/src/vendor/`; each folder's `provenance.json` records
-  the source hashes, and `npm run build` refuses a vendored file that differs
-  from its recorded hash, or a snapshot whose recorded sources differ from the
-  installed (published) package.
+  independently. The conversation (with the Avatar view), the automation
+  conversation, the session and automation cards, and the Docs assistant drawer
+  are imported from those packages like every other component.
 
 ## Browser ownership
 
 ```mermaid
 flowchart LR
-    shell["AbstractCode workspace shell"] --> chat["AbstractUIC WorkflowChat<br/>Conversation + Avatar views<br/>(vendored, web/src/vendor/abstractchat)"]
-    shell --> cards["AbstractUIC session + automation cards<br/>(vendored, web/src/vendor/abstractsessions)"]
-    shell --> docs["AbstractUIC Docs assistant drawer<br/>(vendored, web/src/vendor/abstractdocs)"]
+    shell["AbstractCode workspace shell"] --> chat["AbstractUIC WorkflowChat<br/>Conversation + Avatar views<br/>(npm panel-chat)"]
+    shell --> cards["AbstractUIC session + automation cards<br/>(npm ui-kit)"]
+    shell --> docs["AbstractUIC Docs assistant drawer<br/>(npm panel-chat)"]
     shell --> kit["AbstractUIC themes / auth / settings<br/>(npm ui-kit)"]
     shell --> adapter["App transport + catalog adapters"]
     chat --> state["Transport-injected WorkflowSessionController"]

@@ -1,6 +1,6 @@
 import React from "react";
-import { DocsAssistantDrawer, docsAssistantPanel, type DocsAssistantSource } from "../vendor/abstractdocs/docs_assistant.js";
-import type { GatewayFetch } from "../vendor/abstractdocs/workspace_browser.js";
+import { DocsAssistantDrawer, docsAssistantPanel, type DocsAssistantSource } from "@abstractframework/panel-chat";
+import type { GatewayFetch } from "@abstractframework/panel-chat";
 import type { AfDrawerPanel, VoiceClientPreferences } from "@abstractframework/ui-kit";
 import { csrfHeaders } from "./transport";
 

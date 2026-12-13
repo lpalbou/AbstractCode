@@ -531,7 +531,17 @@ select option {
   padding: 0;
 }
 .code-conversation .pc-chat-thread {
-  padding: 28px max(24px, calc((100% - 800px) / 2));
+  /* The thread's top padding, also the errors band's offset (below). */
+  --code-thread-top: 28px;
+  padding: var(--code-thread-top) max(24px, calc((100% - 800px) / 2));
+}
+/* The hidden-errors band sticks at the thread's top edge (above its 28 px padding, so no message
+   shows over it), on the conversation's own background. */
+.code-conversation .pc-workflow-chat {
+  --pc-thread-bg: var(--bg-primary);
+}
+.code-conversation .pc-chat-errors-band {
+  top: calc(-1 * var(--code-thread-top, 28px));
 }
 .code-conversation .pc-chat-thread:has(.code-welcome) {
   display: flex;
@@ -1617,7 +1627,8 @@ select option {
     display: none;
   }
   .code-conversation .pc-chat-thread {
-    padding: 14px var(--gutter, 16px);
+    --code-thread-top: 14px;
+    padding: var(--code-thread-top) var(--gutter, 16px);
   }
   .code-conversation .pc-workflow-chat__composer {
     padding: 8px var(--gutter, 16px) max(8px, var(--safe-bottom, 0px));
@@ -1803,7 +1814,8 @@ select option {
     display: none;
   }
   .code-conversation .pc-chat-thread {
-    padding-block: 10px;
+    --code-thread-top: 10px;
+    padding-block: var(--code-thread-top);
   }
   .code-conversation .pc-workflow-chat__composer {
     padding-top: 4px;
@@ -1959,7 +1971,8 @@ select option {
   padding-bottom: 2px;
 }
 :root[data-keyboard="open"] .code-conversation .pc-chat-thread {
-  padding-block: 8px;
+  --code-thread-top: 8px;
+  padding-block: var(--code-thread-top);
 }
 :root[data-keyboard="open"] .code-conversation .pc-workflow-chat__composer {
   padding-block: 4px;
@@ -2030,14 +2043,6 @@ select option {
   background: var(--warning-subtle, var(--accent-subtle));
   color: var(--warning, var(--accent));
   letter-spacing: 0;
-}
-.code-auto-row small {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.code-auto-attention {
-  color: var(--warning);
 }
 /* Round 5: the quiet `Archived · N` footer at the end of each sidebar list; open, it lists the
    archived items inline (name + Unarchive), muted so they never read as live rows. */
@@ -2124,8 +2129,6 @@ select option {
 }
 .code-automation-main {
   overflow: hidden;
-  /* The detail adapts to its pane, not the viewport (sidebar/inspector may be docked). */
-  container: code-auto-main / inline-size;
 }
 .code-auto-main-head {
   display: flex;
@@ -2134,26 +2137,101 @@ select option {
   padding: 10px 18px 0;
   flex-wrap: wrap;
 }
-.code-auto-main-body {
-  flex: 1;
-  min-height: 0;
-  overflow-y: auto;
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  gap: 16px;
-  padding: 12px 18px 24px;
-  align-items: start;
-  align-content: start;
+/* "Back to the conversation" keeps its words at every width (it is the only way back). */
+.code-auto-main-head .code-subtle-button span {
+  display: inline;
+}
+/* The automation page (automations_view.tsx AutomationMain): panel-chat's AutomationView (the header
+   card and this app's facts above, the runs as the one scroll surface keeping most of the height,
+   the compact row and its card over the runs are the kit's). Here only: the header at the
+   conversation's width, like the thread under it. */
+.code-automation-view > .pc-automation-view__top,
+.code-automation-view > .pc-automation-view__top[data-expanded="true"] > .pc-automation-view__head {
+  padding-inline: max(18px, calc((100% - 800px) / 2));
+}
+/* The compact row keeps Back as its icon, whole (its name stays its accessible name and tooltip):
+   the title beside it says where you are. */
+.code-automation-view .pc-automation-view__top[data-compact="true"] .pc-automation-view__start {
+  flex: none;
+  max-width: none;
+}
+.code-automation-view .pc-automation-view__top[data-compact="true"] .code-auto-back > span {
+  display: none;
+}
+/* Back points back (the kit's icon set has no left arrow: its chevron, turned). */
+.code-auto-back__icon {
+  transform: rotate(180deg);
+}
+/* With Controls open the card shows the title and the state: the row's copies step aside (their room kept). */
+.code-automation-view .pc-automation-view__top[data-expanded="true"] > .pc-automation-view__row > .pc-automation-view__title,
+.code-automation-view .pc-automation-view__top[data-expanded="true"] > .pc-automation-view__row > .af-auto__status {
+  visibility: hidden;
+}
+.code-auto-facts {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  font-size: var(--font-size-sm);
+}
+.code-auto-facts__row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  min-width: 0;
+}
+.code-auto-facts__label {
+  color: var(--text-secondary);
+}
+.code-auto-facts__folder {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--font-mono);
+}
+.code-auto-facts__workspaces {
+  flex: 1 1 auto;
+  min-width: 0;
+  color: var(--text-secondary);
+  overflow-wrap: anywhere;
+}
+.code-auto-facts__result.is-ok {
+  color: var(--success, var(--text-secondary));
+}
+.code-auto-facts__result.is-error {
+  color: var(--error);
+}
+.code-auto-facts__notif .code-notif-pill {
+  border-radius: 10px;
+}
+.code-auto-facts__notif .code-notif-pill .af-chip__label {
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 .code-auto-folder {
   border: 1px solid var(--ui-border, transparent);
   border-radius: 8px;
   padding: 10px;
 }
-/* The folder follows the transcript so collapsed folders never reserve a column. */
-/* "Back to the conversation" keeps its words at every width (it is the only way back). */
-.code-auto-main-head .code-subtle-button span {
-  display: inline;
+.code-discuss-dialog__prompt {
+  width: 100%;
+  box-sizing: border-box;
+  margin-top: 8px;
+  font: inherit;
+}
+/* The folder's row stays one line: its name gives way (ellipsis), its two icons stay beside it. */
+.code-auto-facts__row[data-field="workspace"] {
+  flex-wrap: nowrap;
+}
+.code-auto-facts__row[data-field="workspace"] > .code-icon-button {
+  flex: none;
+}
+@media (pointer: coarse) {
+  .code-auto-facts {
+    font-size: max(14px, var(--font-size-body, 14px));
+  }
 }
 
 /* ===========================================================================
@@ -2162,10 +2240,9 @@ select option {
    Workspace path sat in a bordered box, the definition, each occurrence and the folder were cards
    inside the detail (the folder a card in a card), the approval card held the tool card, the
    workspace inspector printed the same path twice, and the reading text was 10-12 px.
-   The fixes: disclosure headers on the detail's own lists (every width, detail_panels.tsx); below
-   780 px of detail width (phones, and tablets where two columns would be narrower than ~360 px)
-   flat sections with hairline dividers, label/value pairs on one line, plain full-width paths,
-   body-size (14 px) reading text; on phones the approval and the inspector lose their nested boxes.
+   The fixes: the type scale floors below; on phones the approval and the inspector lose their
+   nested boxes. (The automation detail's own fixes went with the old automation panel: the page is
+   now the kit's header card and the shared chat thread.)
    ========================================================================= */
 
 /* Type scale floors (DESIGN §12.1, decision 2026-09-30 00:20): the small steps of the kit scale are
@@ -2184,235 +2261,6 @@ select option {
     --font-size-sm: calc(14px * var(--font-scale));
     --font-size-md: calc(15px * var(--font-scale));
     --font-size-base: calc(15px * var(--font-scale));
-  }
-}
-
-/* Detail disclosures (automation occurrences and folder), every width. */
-.code-detail-head {
-  display: flex;
-  align-items: center;
-  min-width: 0;
-  --code-detail-h: 32px;
-}
-.code-detail-toggle {
-  appearance: none;
-  display: inline-flex;
-  flex: 1 1 auto;
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
-  min-height: var(--code-detail-h);
-  margin: 0;
-  padding: 0 8px 0 0;
-  border: 0;
-  border-radius: 6px;
-  background: transparent;
-  color: var(--text-primary);
-  font: inherit;
-  font-weight: 600;
-  text-align: left;
-  cursor: pointer;
-}
-.code-detail-toggle > svg {
-  flex: none;
-  color: var(--text-secondary);
-  transition: transform 0.15s;
-}
-.code-detail-toggle[aria-expanded="false"] > svg {
-  transform: rotate(-90deg);
-}
-@media (hover: hover) {
-  .code-detail-toggle:hover {
-    color: var(--accent);
-  }
-}
-.code-detail-toggle:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 2px;
-}
-.code-detail-toggle__count {
-  padding: 0 6px;
-  border-radius: 999px;
-  background: var(--ui-surface-2);
-  color: var(--text-secondary);
-  font-size: var(--font-size-xs);
-  font-weight: 600;
-}
-/* A collapsed occurrences list is its header only (the kit renders the list). */
-.code-auto-main-body[data-occurrences="closed"] .af-auto__timeline,
-.code-auto-main-body[data-occurrences="closed"] .af-auto__more {
-  display: none;
-}
-/* The folder: the disclosure is the title; the kit browser's refresh/close buttons share its row. */
-.code-auto-folder-section {
-  position: relative;
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-.code-auto-folder-section .pc-ws__title {
-  display: none;
-}
-.code-auto-folder-section .pc-ws__head {
-  position: absolute;
-  top: 0;
-  right: 0;
-  min-height: var(--code-detail-h, 32px);
-}
-.code-auto-folder-section .code-detail-toggle {
-  padding-right: 96px;
-}
-@media (pointer: coarse) {
-  .code-detail-head {
-    --code-detail-h: var(--tap-min, 44px);
-  }
-  .code-auto-folder-section .pc-ws__head {
-    min-height: var(--tap-min, 44px);
-  }
-}
-
-/* The detail in one column (its pane < 780 px): flat sections, one line per fact, plain paths. */
-@container code-auto-main (max-width: 779.98px) {
-  .code-auto-main-body {
-    grid-template-columns: minmax(0, 1fr);
-    gap: 0;
-    padding-inline: var(--gutter, 16px);
-  }
-  .code-auto-main-head {
-    padding-inline: var(--gutter, 16px);
-  }
-  .code-auto-main-body .af-auto {
-    font-size: var(--font-size-body, 14px);
-  }
-  .code-auto-main-body .af-auto__facts {
-    grid-template-columns: max-content minmax(0, 1fr);
-    gap: 4px 12px;
-  }
-  /* A value that cannot share the line (path, code, JSON, a rendered task) takes the full row. */
-  .code-auto-main-body .af-auto__facts > dd.af-auto__workspace,
-  .code-auto-main-body .af-auto__facts > dt:has(+ dd.af-auto__workspace),
-  .code-auto-main-body .af-auto__facts > dd:has(> code),
-  .code-auto-main-body .af-auto__facts > dt:has(+ dd > code),
-  .code-auto-main-body .af-auto__facts > dd:has(> .af-auto__json),
-  .code-auto-main-body .af-auto__facts > dt:has(+ dd > .af-auto__json),
-  .code-auto-main-body .af-auto__facts > dd:has(> .pc-chat-content),
-  .code-auto-main-body .af-auto__facts > dt:has(+ dd > .pc-chat-content) {
-    grid-column: 1 / -1;
-  }
-  .code-auto-main-body .af-auto__path {
-    width: 100%;
-    min-height: var(--tap-min, 32px);
-    padding: 4px 0;
-    border: 0;
-    border-radius: 0;
-    background: none;
-  }
-  .code-auto-main-body .af-auto__path-text,
-  .code-auto-main-body .af-auto__json {
-    font-size: var(--font-size-body, 14px);
-    overflow-wrap: anywhere;
-    word-break: normal;
-  }
-  .code-auto-main-body .af-auto__json {
-    padding: 0;
-    background: none;
-  }
-  .code-auto-main-body .af-auto-turn__meta,
-  .code-auto-main-body .af-auto__reasons,
-  .code-auto-main-body .af-auto__definition-meta,
-  .code-auto-main-body .af-auto-occ__details > summary,
-  .code-auto-main-body .af-auto__definition > summary {
-    font-size: max(13px, var(--font-size-sm));
-  }
-  .code-auto-main-body .af-auto__definition {
-    border: 0;
-    border-top: 1px solid var(--ui-border-1);
-    border-radius: 0;
-    background: none;
-  }
-  .code-auto-main-body .af-auto__definition > summary {
-    min-height: var(--tap-min, 32px);
-    padding-inline: 0;
-  }
-  .code-auto-main-body .af-auto__definition > .af-auto__facts {
-    padding: 0 0 12px;
-  }
-  .code-auto-main-body .code-detail-head--occurrences {
-    border-top: 1px solid var(--ui-border-1);
-    padding-top: 4px;
-  }
-  .code-auto-main-body .af-auto__timeline {
-    gap: 0;
-  }
-  .code-auto-main-body .af-auto-occ {
-    padding: 12px 0;
-    border: 0;
-    border-top: 1px solid var(--ui-border-1);
-    border-radius: 0;
-    background: none;
-    opacity: 1;
-  }
-  .code-auto-main-body .af-auto-occ--failed {
-    border-top: 2px solid var(--error);
-  }
-  .code-auto-main-body .af-auto-occ--waiting {
-    border-top: 2px solid var(--warning);
-  }
-  .code-auto-main-body .af-auto-occ--running {
-    border-top: 2px solid var(--accent);
-  }
-  .code-auto-main-body .af-auto-turn--trigger {
-    max-width: 100%;
-    padding-inline: 0;
-    background: none;
-  }
-  /* Transcript turns: the text column is the full width, no bubble card. */
-  .code-auto-main-body .af-auto .pc-chat-item {
-    padding: 0;
-    border: 0;
-    border-radius: 0;
-    background: none;
-    box-shadow: none;
-    max-width: 100%;
-  }
-  .code-auto-main-body .af-auto-occ__foot,
-  .code-auto-main-body .af-auto-discuss {
-    padding-inline: 0;
-  }
-  .code-auto-main-body .af-auto__controls > .af-auto__btn {
-    flex: 1 1 auto;
-    justify-content: center;
-  }
-  /* The folder is a flat section under a hairline; its entries flow in the page scroll. */
-  .code-auto-folder-section {
-    margin-top: 12px;
-    padding-top: 4px;
-    border-top: 1px solid var(--ui-border-1);
-  }
-  .code-auto-folder-section .pc-ws__head {
-    top: 4px;
-  }
-  .code-auto-folder-section .code-auto-folder,
-  .code-auto-folder-section .pc-ws {
-    padding: 0;
-    border: 0;
-    border-radius: 0;
-    background: none;
-    font-size: var(--font-size-body, 14px);
-  }
-  .code-auto-folder-section .pc-ws__entries {
-    overflow: visible;
-  }
-  .code-auto-folder-section .pc-ws__root code {
-    font-size: var(--font-size-body, 14px);
-  }
-  .code-auto-folder-section .pc-ws__muted {
-    font-size: max(13px, var(--font-size-sm));
-  }
-  /* The automation's own folder path is already the Workspace fact above. */
-  .code-auto-folder-section[data-folder="automation"] .pc-ws__root {
-    display: none;
   }
 }
 
@@ -2541,33 +2389,6 @@ select option {
 .code-composer-wait { display: inline-flex; align-items: center; gap: 6px; color: var(--text-secondary); font-size: var(--font-size-sm, 0.85rem); }
 .code-ready-gate__actions button[aria-disabled="true"] { opacity: .6; cursor: progress; }
 
-/* Give automation turns the same available width as conversation turns. */
-.code-auto-main-body .af-auto-turn,
-.code-auto-main-body .af-auto .pc-chat-item {
-  width: 100%;
-  max-width: 100%;
-  align-self: stretch;
-  box-sizing: border-box;
-}
-/* Trigger cards sit on the right; their text reads normally. (A conversation's messages are
-   panel-chat's default message, unstyled here: the web Assistant and Code look the same.) */
-.code-auto-main-body .af-auto .pc-chat-item--user {
-  width: 75%;
-  max-width: 75%;
-  box-sizing: border-box;
-  margin-left: auto;
-  margin-right: 0;
-  align-self: flex-end;
-  background: var(--ui-surface-2);
-  border: 1px solid var(--ui-border-2);
-  border-radius: 8px;
-  padding: 16px;
-  text-align: left;
-}
-.code-auto-main-body .pc-chat-item--user .pc-chat-content {
-  text-align: left;
-}
-
 /* The right panel (round 4): the kit's rail drawer (ui-kit AfRailDrawer) at the
  * right edge of the content area. Docked ≥ 1024 px (the panel takes its own
  * width beside the conversation); below, it floats over the content. */
@@ -2661,140 +2482,6 @@ select option {
   font-size: var(--font-size-xs);
 }
 .code-automation-item { margin-bottom: 8px; min-width: 0; }
-.code-switch-icon-only .af-switch__text {
-  display: none;
-}
-.code-visually-hidden {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  overflow: hidden;
-  clip: rect(0 0 0 0);
-  white-space: nowrap;
-}
-.code-waiting-badge {
-  display: inline-flex;
-  align-items: center;
-  max-width: 100%;
-  padding: 1px 8px;
-  border-radius: 999px;
-  background: var(--warning-subtle, var(--accent-subtle));
-  color: var(--warning, var(--accent));
-  font-size: var(--font-size-xs);
-  font-weight: 600;
-  white-space: nowrap;
-}
-
-/* The automation header (automation_header.tsx). */
-.code-auto-header {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  min-width: 0;
-  padding-bottom: 12px;
-  border-bottom: 1px solid var(--ui-border-1);
-}
-.code-auto-header__title {
-  margin: 0;
-  font-size: var(--font-size-lg);
-  font-weight: 650;
-  line-height: 1.3;
-  overflow-wrap: anywhere;
-}
-.code-auto-header__state {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px 12px;
-  min-width: 0;
-}
-.code-auto-header__timing {
-  color: var(--text-secondary);
-  font-size: var(--font-size-sm);
-}
-.code-auto-header__warn {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin: 0;
-  color: var(--warning, var(--text-secondary));
-  font-size: var(--font-size-sm);
-  overflow-wrap: anywhere;
-}
-.code-auto-header__workspace {
-  display: flex;
-  align-items: center;
-  gap: 4px 8px;
-  min-width: 0;
-  font-size: var(--font-size-sm);
-}
-.code-auto-header__label {
-  color: var(--text-secondary);
-}
-.code-auto-header__folder {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-family: var(--font-mono);
-}
-.code-auto-header__actions {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 4px 16px;
-}
-.code-auto-header__actions .code-subtle-button:disabled {
-  opacity: 0.45;
-  cursor: not-allowed;
-}
-.code-auto-header .code-danger-button:not(:disabled) {
-  color: var(--error);
-}
-.code-auto-header__confirm {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  padding: 8px 12px;
-  border-left: 3px solid var(--error);
-  background: var(--error-subtle);
-  border-radius: 6px;
-}
-.code-auto-header__confirm p {
-  margin: 0;
-  font-size: var(--font-size-sm);
-  overflow-wrap: anywhere;
-}
-.code-auto-header__result {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin: 0;
-  font-size: var(--font-size-sm);
-  color: var(--text-secondary);
-}
-.code-auto-header__result.is-ok {
-  color: var(--success, var(--text-secondary));
-}
-.code-auto-header__result.is-error {
-  color: var(--error);
-}
-/* Touch: 44 px targets and at least 14 px text on the cards and the header. */
-@media (pointer: coarse) {
-  .code-card .code-card-title,
-  .code-card .code-card-meta,
-  .code-waiting-badge,
-  .code-auto-header__timing,
-  .code-auto-header__workspace,
-  .code-auto-header__result,
-  .code-auto-header__confirm p,
-  .code-auto-header__actions .code-subtle-button {
-    font-size: max(14px, var(--font-size-body, 14px));
-  }
-  .code-auto-header__actions .code-subtle-button {
-    min-height: var(--tap-min, 44px);
-  }
-}
 /* The Automation card hosts the kit's Edit form flat (never a card in a card). */
 .code-automation-settings .af-settings-group .af-auto__revise { padding: 0; border: 0; background: transparent; }
 
@@ -2851,24 +2538,6 @@ select option {
   .code-archive-confirm-bar { padding: 8px 12px; }
 }
 
-/* Workspaces (R13.2): the automation's one line, "Workspaces: <summary>"
-   (the gateway's words), and the icon that opens its Workspace panel. Paths wrap. */
-.code-auto-header__workspaces-row {
-  display: flex;
-  align-items: flex-start;
-  gap: 6px;
-  min-width: 0;
-}
-
-.code-auto-header__workspaces {
-  flex: 1 1 auto;
-  min-width: 0;
-  font-size: var(--font-size-xs, 12px);
-  color: var(--text-secondary);
-  overflow-wrap: anywhere;
-  padding-top: 4px;
-}
-
 /* Round 16 (R16.1 A2): the account time zone (kit AfTimeZonePicker) under the default workflow. */
 .code-account-time-zone { margin-top: 12px; }
 
@@ -2893,13 +2562,6 @@ select option {
 }
 .code-card-notif .code-notif-pill .af-chip__label {
   white-space: nowrap;
-}
-.code-auto-header__notif .code-notif-pill {
-  border-radius: 10px;
-}
-.code-auto-header__notif .code-notif-pill .af-chip__label {
-  white-space: normal;
-  overflow-wrap: anywhere;
 }
 .code-automation-item > .code-card-notif {
   padding: 0 12px 8px;

@@ -5,7 +5,7 @@
  * empty read sends nothing and still counts as loaded): while the marks are read after the workspace
  * is ready (background_reads.ts), every card showed the dot until they landed.
  */
-import type { SessionReadClient, SessionReceipt } from "../vendor/abstractsessions/session_cards.js";
+import type { SessionReadClient, SessionReceipt } from "@abstractframework/ui-kit";
 
 /** The run a receipt is about (`revision` is `[run_id, status]` as JSON), or "". */
 export function receiptRunId(receipt: SessionReceipt): string {

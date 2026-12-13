@@ -110,7 +110,7 @@ test("conversation and automation reuse narration, stream early and use the avai
   const trigger = main.locator(".pc-chat-item--user").first();
   await expectRightAlignedCard(trigger);
   await expect(answer.getByRole("button", { name: "Speak (TTS)", exact: true })).toBeVisible();
-  const bodyWidth = (await main.locator(".code-auto-main-body").boundingBox())!.width;
+  const bodyWidth = (await main.locator(".pc-chat-thread").boundingBox())!.width;
   expect((await answer.boundingBox())!.width).toBeGreaterThan(bodyWidth * .85);
   await answer.getByRole("button", { name: "Speak (TTS)", exact: true }).click();
   await expect(answer.locator(".pc-chat-speak-spinner")).toBeVisible();

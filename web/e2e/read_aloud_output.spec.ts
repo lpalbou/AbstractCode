@@ -6,6 +6,15 @@
 // Speech bytes are deterministic (silence); the conversation runs on the real fixture gateway.
 import { closeWorkspaceDrawer, openWorkspaceSection } from "./drawer_navigation";
 import { expect, test, type Page } from "@playwright/test";
+
+/** The account a stop belongs to (the app's identity key: start_stop.ts `owner`, app_state.ts workspacePrincipalIdentity). */
+const ownerOf = (page: Page) =>
+  page.evaluate(async () => {
+    const body = await (await fetch("api/connection/gateway", { credentials: "same-origin" })).json();
+    const principal = body?.gateway?.principal || {};
+    const text = (v: unknown) => (typeof v === "string" ? v.trim() : "");
+    return JSON.stringify([text(body?.gateway_url ?? body?.gatewayUrl), text(principal.tenant_id ?? principal.tenantId), text(principal.runtime_id ?? principal.runtimeId), text(principal.user_id ?? principal.userId) || "session"]);
+  });
 import { mkdirSync } from "node:fs";
 
 const appOrigin = process.env.ABSTRACTCODE_E2E_URL || "http://127.0.0.1:18782";
@@ -403,12 +412,13 @@ test("a left-behind stop waits only while the tab is visible, and never guesses 
   expect(runs.length).toBeGreaterThanOrEqual(1);
   const at = Date.parse(runs[0].created);
   // Plant: one stop waiting for a run that never comes (another conversation), one with two candidates here.
-  await page.evaluate(({ sid, at, run }) => {
+  const owner = await ownerOf(page);
+  await page.evaluate(({ sid, at, run, owner }) => {
     sessionStorage.setItem("abstractcode.stop-while-starting.v1", JSON.stringify([
-      { id: "wait", sessionId: "planted-wait", at: Date.now() },
-      { id: "choose", sessionId: sid, at, candidates: [{ runId: run, createdAt: new Date(at).toISOString() }, { runId: "another-run", createdAt: new Date(at + 2000).toISOString() }] },
+      { id: "wait", sessionId: "planted-wait", owner, at: Date.now() },
+      { id: "choose", sessionId: sid, owner, at, candidates: [{ runId: run, createdAt: new Date(at).toISOString() }, { runId: "another-run", createdAt: new Date(at + 2000).toISOString() }] },
     ]));
-  }, { sid: sessionId, at, run: runs[0].id });
+  }, { sid: sessionId, at, run: runs[0].id, owner });
   await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
   const choice = page.locator(".code-stop-choice");
   await expect(choice).toBeVisible({ timeout: 10_000 });
@@ -469,7 +479,8 @@ test("sending again drops a left-behind stop before the start leaves; an unmatch
   const sessionId = String(new URLSearchParams(new URL(page.url()).hash.slice(1)).get("session"));
   const before = commands.length;
   // A stop an earlier page left here, waiting for its run (none listed yet).
-  await page.evaluate((sid) => sessionStorage.setItem("abstractcode.stop-while-starting.v1", JSON.stringify([{ id: "left", sessionId: sid, at: Date.now(), sentAt: Date.now() }])), sessionId);
+  const owner = await ownerOf(page);
+  await page.evaluate(({ sid, owner }) => sessionStorage.setItem("abstractcode.stop-while-starting.v1", JSON.stringify([{ id: "left", sessionId: sid, owner, at: Date.now(), sentAt: Date.now() }])), { sid: sessionId, owner });
   await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
   // Send again; its answer is held 4 s while the retry runs every 3 s.
   hold = 4000;
@@ -481,7 +492,7 @@ test("sending again drops a left-behind stop before the start leaves; an unmatch
   await expect(strip).toContainText("Working", { timeout: 20_000 });
   expect(commands.slice(before)).toEqual([]);
   // A stop whose run never appears: dropped after its wait, and said in its conversation.
-  await page.evaluate((sid) => sessionStorage.setItem("abstractcode.stop-while-starting.v1", JSON.stringify([{ id: "gone", sessionId: sid, at: Date.now() - 200_000, sentAt: Date.now() - 200_000 }])), sessionId);
+  await page.evaluate(({ sid, owner }) => sessionStorage.setItem("abstractcode.stop-while-starting.v1", JSON.stringify([{ id: "gone", sessionId: sid, owner, at: Date.now() - 200_000, sentAt: Date.now() - 200_000 }])), { sid: sessionId, owner });
   await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
   const miss = page.locator(".code-stop-choice");
   await expect(miss).toContainText("The stop you pressed before the reload could not be matched to a reply; if a reply appears here, stop it.", { timeout: 10_000 });

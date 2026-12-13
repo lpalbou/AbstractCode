@@ -73,7 +73,7 @@ voice routes need AbstractGateway 0.13.0 or later; the browser client 0.15.0
 (shared unread markers, the Avatar view's live line and Findings, the `Paused · N`
 section) needs 0.20.0 or later; with an older gateway every update shows as progress
 and automations are listed without sections. `@` mentions and answer authors
-(terminal 0.15.0, browser 0.17.2) need 0.21.0 or later.
+(terminal 0.15.0, browser 0.18.0) need 0.21.0 or later.
 
 Then start whichever client you prefer:
 
@@ -574,20 +574,17 @@ client. See [`../CONTRIBUTING.md`](../CONTRIBUTING.md).
 - **Shared browser components come from AbstractUIC.** `web/` consumes the
   AbstractUIC packages (`ui-kit`, `panel-chat`, `app-server`, the monitors) from
   the npm registry, without sibling-checkout aliases, so the checkout builds
-  independently. The conversation (with the Avatar view), the session and
-  automation cards, and the Docs assistant drawer are AbstractUIC's exported
-  builds vendored under `web/src/vendor/`; each folder's `provenance.json` records
-  the source hashes, and `npm run build` refuses a vendored file that differs
-  from its recorded hash, or a snapshot whose recorded sources differ from the
-  installed (published) package.
+  independently. The conversation (with the Avatar view), the automation
+  conversation, the session and automation cards, and the Docs assistant drawer
+  are imported from those packages like every other component.
 
 ## Browser ownership
 
 ```mermaid
 flowchart LR
-    shell["AbstractCode workspace shell"] --> chat["AbstractUIC WorkflowChat<br/>Conversation + Avatar views<br/>(vendored, web/src/vendor/abstractchat)"]
-    shell --> cards["AbstractUIC session + automation cards<br/>(vendored, web/src/vendor/abstractsessions)"]
-    shell --> docs["AbstractUIC Docs assistant drawer<br/>(vendored, web/src/vendor/abstractdocs)"]
+    shell["AbstractCode workspace shell"] --> chat["AbstractUIC WorkflowChat<br/>Conversation + Avatar views<br/>(npm panel-chat)"]
+    shell --> cards["AbstractUIC session + automation cards<br/>(npm ui-kit)"]
+    shell --> docs["AbstractUIC Docs assistant drawer<br/>(npm panel-chat)"]
     shell --> kit["AbstractUIC themes / auth / settings<br/>(npm ui-kit)"]
     shell --> adapter["App transport + catalog adapters"]
     chat --> state["Transport-injected WorkflowSessionController"]
@@ -1059,9 +1056,10 @@ schedules), **Email result** and **Recipients**, each change one revision.
 | Edit | `e` | Opens the settings panels on the automation's definition (workflow, title, task, interval, context, tool approval; model, reasoning, MTP, limits, instructions; workspace; tools; skills). Each change is saved as a new revision and applies from the next run; the panels show **Revision N**. |
 | Archive | `a`, then `y` | Asks first, inline: "Archive “title”? It will not run again; its history stays readable." The automation stops and leaves the list; its history stays readable under the quiet **Archived · N** line at the end of the list, each with **Unarchive** (`Enter` on the line opens it, `Enter` or `u` on a row unarchives; it comes back paused). Archiving never deletes anything. |
 
-In the browser the switch and the buttons **Run now**, **Stop**, **Edit** and
-**Archive** live in the selected automation's header, beside its full timing line
-(`every 24 h · last 3 h ago · next in 14 h`). Sidebar cards use the same compact
+In the browser the switch and the buttons **Run now** (**Stop current** while a run is in
+progress), **Edit**, **Details** and **Archive…** live in the selected automation's header card,
+with its parameters as chips (schedule, next run and the others); on a short window the card is
+behind **Controls**, and the runs keep most of the page. Sidebar cards use the same compact
 AbstractUIC presentation as conversations: a regular two-line title, run count,
 compact cadence and the time until the next run. Paused automations say Paused.
 An amber outline and count badge mark unseen results; “Needs you” marks a human
@@ -1673,7 +1671,7 @@ language models and tooling.
 
 # AbstractCode Web
 
-Browser version 0.17.2 no longer downloads the event history at load on AbstractGateway 0.30.0 and later, and its Automations header counts what the cards show. Version 0.17.1 draws the sidebar's cards sooner (the reads a page needs go first, the automations are read in one request) and gives the Conversations and Automations headers their band back. Version 0.17.0 waits until it is ready before it lets you write: right after an update or a sign-in, a window with a spinning ring says what is being read from the gateway, and a message can no longer be refused with "Choose a workflow first." (see [Working in the interface](#working-in-the-interface)). Version 0.16.6 shows the sidebar's new-conversation row as its title alone, one line high. Version 0.16.5 signs you back in on its own when, under the gateway, AbstractCode's sign-in has ended while the page was open (see [When the app's sign-in ends](deployment-web.md#when-the-apps-sign-in-ends)). Version 0.16.4 lets you rename a conversation from its card (a gateway that stores names; see [Renaming a conversation](#renaming-a-conversation)). Version 0.16.3 asks you to sign in again in the Automations list when your gateway sign-in has ended. Version 0.16.2 shows a picture attached to a message as a thumbnail; clicking it opens the picture at its actual size. Version 0.16.1 keeps turns addressed only to entities silent for the agent, including after you reopen the conversation. Confirmed question-resolution badges show the recorded notice; clicking one opens its notice details. Private entries reveal no title.
+Browser version 0.18.0 hides earlier errors in every chat behind one line with **Show**, shows two round buttons while you scroll (beginning, latest), keeps a message that could not be sent in the conversation as **Not sent** with **Retry**, and shows an automation as the same automation conversation as AbstractObserver and AbstractAssistant (see [Errors, jump buttons and messages that could not be sent](#errors-jump-buttons-and-messages-that-could-not-be-sent)). Version 0.17.2 no longer downloads the event history at load on AbstractGateway 0.30.0 and later, and its Automations header counts what the cards show. Version 0.17.1 draws the sidebar's cards sooner (the reads a page needs go first, the automations are read in one request) and gives the Conversations and Automations headers their band back. Version 0.17.0 waits until it is ready before it lets you write: right after an update or a sign-in, a window with a spinning ring says what is being read from the gateway, and a message can no longer be refused with "Choose a workflow first." (see [Working in the interface](#working-in-the-interface)). Version 0.16.6 shows the sidebar's new-conversation row as its title alone, one line high. Version 0.16.5 signs you back in on its own when, under the gateway, AbstractCode's sign-in has ended while the page was open (see [When the app's sign-in ends](deployment-web.md#when-the-apps-sign-in-ends)). Version 0.16.4 lets you rename a conversation from its card (a gateway that stores names; see [Renaming a conversation](#renaming-a-conversation)). Version 0.16.3 asks you to sign in again in the Automations list when your gateway sign-in has ended. Version 0.16.2 shows a picture attached to a message as a thumbnail; clicking it opens the picture at its actual size. Version 0.16.1 keeps turns addressed only to entities silent for the agent, including after you reopen the conversation. Confirmed question-resolution badges show the recorded notice; clicking one opens its notice details. Private entries reveal no title.
 AbstractCode Web is a gateway-authenticated workspace for coding agents and registered workflows. The browser observes durable runs; it does not execute models, workflow nodes, or tools locally.
 
 Start with [getting started](getting-started.md). For hosting and authentication, see [web deployment](deployment-web.md).
@@ -1774,9 +1772,21 @@ A conversation card shows its title on one line, then `Oct 2 · 2 turns · 7 too
 
 An automation card shows its name on its own line, **waiting for you** while an approval or question is pending, then two quiet lines: `↻ every 24 h · last 3 h ago`, and `next in 20 h` with the **Active** switch right-aligned on that line (relative times rounded down, no year or seconds; `last never` before the first run, `running now` while a run executes, `waiting since 5 min` while a run waits for you; the second line holds only the switch when nothing is scheduled).
 
-### Automation detail sections
+### Automation page
 
-In an automation's page, **Occurrences** and the folder ("Automation folder", or "Run #N folder") have a header you can click or tap to fold the list away. Both start open, and your choice is remembered in this browser (`localStorage`, key `abstractcode.automation.panels`).
+An automation's page is the same automation conversation as in AbstractObserver and AbstractAssistant: the kit's header card, then its runs as a chat (each run's task as your message, its answer as the assistant's). Under **Back to the conversation**:
+
+- The header card: the title and its state, then **Active**, **Run now** (or **Stop current** while a run is in progress), **Edit**, **Details** and **Archive…**, then the automation's parameters as chips (task, flow, schedule, next run, memory, model, tools, results). **Edit** opens the **Agent** panel on the automation; a chip opens it at that field, with the focus on it.
+- One line of this app's: a failed **Email result**, the automation's folder as a short name with **Open folder** and **Copy path**, and its **Workspaces** with the icon that opens the **Workspace** panel. **Open folder** (or a run's **Files**) shows the folder in a dialog.
+- The runs, which scroll on their own; the header stays in place and the runs always keep most of the height: when the full header would leave them less than 55% of the page (a short or narrow window), the header is one row (**Back**, the title, its state and **Controls**) and **Controls** opens the full card over the runs (**Escape** or **Hide controls** closes it). Earlier runs load from **Earlier runs** or by scrolling to the top. Each run's task ends with **Run #N**, **Context**, **Discuss this run** (a dialog asks your first message), **Files** (that run's folder), **Open run** (the run as a conversation) and **Ledger** (its JSON in a new tab). A question or approval of a run is asked in the thread. The box at the bottom talks about the latest run: it opens a discussion of it as a conversation; **Retry** on a message that could not be sent there is the same request, for the same run.
+
+### Errors, jump buttons and messages that could not be sent
+
+In every chat (the conversation, an automation's page, the Docs drawer):
+
+- Earlier errors are hidden: on an automation's page, earlier failed runs and their tasks, the ones you have not seen included. One line at the top of the thread says how many, and how many of them are new ("28 failed runs hidden, 6 new · Show"); **Show** shows them and **Hide** hides them again. The newest run, and an error that answers the message you just sent, always show. The choice is the same for the conversation and the automation pages, and is kept for your account in this browser (`localStorage`, key `abstractcode.chat_view.v1:<account>`). The **N new** figure of the Automations header and of each automation card counts the results you have not seen, failed runs included; hidden failed runs count as seen once the line that counts them has been on your screen, and the line keeps saying "N new" until you leave the automation.
+- While you scroll, two round buttons go to the beginning or to the latest message; they go away a moment after you stop. On a wide thread they sit one above the other in a margin kept free at its right edge, so they never cover a message; on a narrow one (a phone, the Docs drawer) side by side in a band at the bottom.
+- A message that could not be sent (the gateway refused it or did not answer) stays in the conversation as your message marked **Not sent**, with the reason, **Retry** (sends it again, once), **Edit** (puts it back in the message box) and **Delete**. It stays with the conversation and the account it was written in: another account never sees it, and it is still there if the same account signs back in on that page. A message that waits for the workspace is not a failure (see below), nor is one you cancelled. **Retry** leaves what you typed since in the message box. A message the gateway accepted after you opened another conversation was sent: a quiet note says so, with **Open that conversation**. If you opened another conversation before the gateway refused it, the refusal is said where you are, in the note above the message box, with the words, **Open that conversation**, **Copy** and **Put in the message box**; and if you leave a conversation that was never started while it holds a message not sent, the words move to that note (such a conversation has no card to come back to), once per message, and not if you deleted it from its bubble. A spoken message is sent the same way (refused, it is **Not sent** with **Retry**); said while the workspace is being read, it waits for it like any held message, and if it still cannot go, its words come back to the message box with the reason.
 
 ### Switches
 
@@ -1811,7 +1821,7 @@ If the gateway sends a live update the app cannot read, the transcript shows one
 
 For an agent, type a task and press Enter; Shift+Enter inserts a newline. For a structured workflow, configure its required inputs and select **Run workflow**. Text, structured JSON results, and workflow messages appear in the transcript.
 
-Until AbstractCode has what a message needs, a window over the page says what it is reading: your workflows, tools and workspace policy, then (for a new conversation) your account's default workflow, the conversation you opened and the selected workflow's inputs. Nothing behind it can be typed into, sent or reached with a keyboard shortcut; it closes once its reads have answered or failed, and on a computer with a mouse the message box then has the focus. It covers the first load after each sign-in; a refresh of the lists never brings it back and keeps the previous answers in use until the new ones land. After five seconds it says "The gateway is taking longer than usual to answer." and offers **Retry**, **Connection settings** and **Disconnect**, and **New conversation** when it is waiting for the conversation you opened. After 20 seconds without an answer it says the gateway has not answered yet and also offers **Continue anyway**; the read goes on and its answer is used when it lands. When a read a message cannot go without fails (your workflows, the workspace policy, your tools when you have tool choices, the list your workflow is in, your account's default workflow for a new conversation, the conversation you opened), the window names it in the gateway's words. An error for want of an answer is asked again by itself (after 2, 4 and 8 seconds, then every 15 seconds; only the part that failed, never while the tab is hidden); a refusal such as 403 or 404 only when you press **Retry**, which asks at once without reloading the page. **Continue anyway** closes the window until you sign in again, whatever it was waiting for: a read that has not answered then counts as failed, the app stays usable, and while something a message needs is missing, **Send** waits and the message box says what, with **Retry**. The other reads (capabilities, model defaults, shared workflows, this app's workflow list) do not hold the window when they fail: a message goes as it would after that failure (for example without live replies when the capabilities could not be read, even with **Stream replies** on). Their errors appear under **Some gateway information could not be loaded** (this app's workflow list says its own next to the workflow picker; a shared catalog the gateway does not serve is not an error). The workflow a message must use is never replaced by the gateway default because its list got no answer. Later, a short wait (another conversation's last turn, another workflow's inputs) also holds **Send**, with a small ring and what is being read next to the message box; typing goes on. A message started while the app waits (a queued turn, the microphone, Run workflow) is sent only in the conversation it was written in; **Stop** or the note's **Cancel** cancels it and puts its words back in the box, and text you type meanwhile stays in the box. If you opened another conversation meanwhile, it is not sent: a note quotes the whole message until you dismiss it or sign out, with **Copy** and **Put in the message box**. Signing out cancels a waiting message and keeps nothing of it. When a refresh gets no answer, what was shown stays, your chosen workflow included.
+Until AbstractCode has what a message needs, a window over the page says what it is reading: your workflows, tools and workspace policy, then (for a new conversation) your account's default workflow, the conversation you opened and the selected workflow's inputs. Nothing behind it can be typed into, sent or reached with a keyboard shortcut; it closes once its reads have answered or failed, and on a computer with a mouse the message box then has the focus. It covers the first load after each sign-in; a refresh of the lists never brings it back and keeps the previous answers in use until the new ones land. After five seconds it says "The gateway is taking longer than usual to answer." and offers **Retry**, **Connection settings** and **Disconnect**, and **New conversation** when it is waiting for the conversation you opened. After 20 seconds without an answer it says the gateway has not answered yet and also offers **Continue anyway**; the read goes on and its answer is used when it lands. When a read a message cannot go without fails (your workflows, the workspace policy, your tools when you have tool choices, the list your workflow is in, your account's default workflow for a new conversation, the conversation you opened), the window names it in the gateway's words. An error for want of an answer is asked again by itself (after 2, 4 and 8 seconds, then every 15 seconds; only the part that failed, never while the tab is hidden); a refusal such as 403 or 404 only when you press **Retry**, which asks at once without reloading the page. **Continue anyway** closes the window until you sign in again, whatever it was waiting for: a read that has not answered then counts as failed, the app stays usable, and while something a message needs is missing, **Send** waits and the message box says what, with **Retry**. The other reads (capabilities, model defaults, shared workflows, this app's workflow list) do not hold the window when they fail: a message goes as it would after that failure (for example without live replies when the capabilities could not be read, even with **Stream replies** on). Their errors appear under **Some gateway information could not be loaded** (this app's workflow list says its own next to the workflow picker; a shared catalog the gateway does not serve is not an error). The workflow a message must use is never replaced by the gateway default because its list got no answer. Later, a short wait (another conversation's last turn, another workflow's inputs) also holds **Send**, with a small ring and what is being read next to the message box; typing goes on. A message started while the app waits (a queued turn, the microphone, Run workflow) is sent only in the conversation it was written in; **Stop** or the note's **Cancel** cancels it and puts its words back in the box (it is not shown **Not sent**), and text you type meanwhile stays in the box; if it still cannot go once the wait is over, it is shown **Not sent** with the reason and **Retry**. If you opened another conversation meanwhile, it is not sent: a note quotes the whole message until you dismiss it or sign out, with **Copy** and **Put in the message box**. Signing out cancels a waiting message and keeps nothing of it. When a refresh gets no answer, what was shown stays, your chosen workflow included.
 
 To bring an entity into the conversation (AbstractGateway 0.21.0), type `@` and pick it from the list of entities your account can see; it becomes a chip. The list starts with the conversation's agent, under its workflow name. With entity chips only, the agent stays out of the message: your words are kept as a turn of the conversation, no agent reply starts and no working dots show. Pick the agent too and your message starts its turn as usual: the agent answers only the part meant for it, or says nothing. Then each picked entity answers in turn, in the order you picked them: while its answer is on its way, a bubble at the end of the conversation shows its name, "answering" and moving dots, and the answer takes its place once the current reply has ended, under its name, its orb and an "entity" tag. Your words show once before the answers; the agent's replies carry its workflow name and an "agent" tag. A refused mention's bubble goes at once and the refusal is said above the message box. If an entity cannot answer, the message goes back into the box with only the entities that did not answer: send it again unchanged to ask only those. In the message you sent, a named entity shows as a chip, with its card on hover (its orb, its name and what it is doing now); a turn reopened later shows the plain words. See [Mentioning an entity](getting-started.md#mentioning-an-entity) for every case.
 
@@ -1830,14 +1840,11 @@ except AbstractNote's own automations ("Process my notes", "Reflect on my notes"
 are Notes' background work and are left out of the list and of its `Paused · N` and
 `Archived · N` counts (the Conversations `Archived · N` leaves Notes' sessions out the same way)
 (see [Navigation panels](#navigation-panels)). **+** creates
-one with its own workflow picker, initially set to the conversation's workflow. Selecting one opens its page. Its header shows
-the title, the **Active** switch, the timing line, **waiting for you** when
-something is pending, the workspace folder by its short name with **Open folder**
-and **Copy path** icons, and the buttons **Run now**, **Stop**, **Edit** and
-**Archive** (Archive asks for confirmation in place). Every action shows that it is
-working, then its result or the gateway's reason for refusing. Below the header:
-the definition, runs as chat pairs, approvals and questions, and its folder. **Discuss** on a
-run opens the fork as a conversation here. See [Automations](automations.md).
+one with its own workflow picker, initially set to the conversation's workflow. Selecting one opens its page (see
+[Automation page](#automation-page)): the header card (state, **Active**, **Run now** or **Stop current**, **Edit**,
+**Details**, **Archive…** and the parameters as chips, behind **Controls** when the window is short), this app's line
+with the folder and the workspaces, then the runs as a chat with their questions and approvals. **Discuss this run**
+opens the fork as a conversation here. See [Automations](automations.md).
 
 The number next to the **Automations** title counts the questions and approvals waiting on you
 and the new results: the new results are the sum of the counts the cards show, on every gateway. On a gateway that
@@ -1869,7 +1876,7 @@ Credentials are exchanged through the app server for HttpOnly session cookies. G
 
 ## Optional voice
 
-When the gateway advertises configured speech capabilities, the composer offers dictation, from the first message of a new conversation on, and each reply has a speaker button. The microphone is press to talk, like Space in the terminal client: hold it (or Space/Enter while it is focused) while you speak, and release to send what you said, after anything already typed. A quick tap records nothing and reminds you to hold. When the message cannot be sent (a run is starting, or the send fails), the words stay in the draft. While it works the composer shows "Recording… 3 s", then "Transcribing… 12 s · faster-whisper / large-v3" (the route: your override, else the gateway default). A recording that is too short, silent or fails says so in a sentence. Transcription speed is the route's: faster-whisper large-v3 runs on the CPU of a Mac (about 25 s for a 4 s sentence, 9 s with the spoken language named); a smaller model such as `small` takes 1–2 s. A reply's speaker reads it aloud, with pause and resume; while a reply plays, the composer shows **Stop spoken reply**. The composer has no speaker button of its own.
+When the gateway advertises configured speech capabilities, the composer offers dictation, from the first message of a new conversation on, and each reply has a speaker button. The microphone is press to talk, like Space in the terminal client: hold it (or Space/Enter while it is focused) while you speak, and release to send what you said, after anything already typed. A quick tap records nothing and reminds you to hold. When the gateway refuses it, it is your message marked **Not sent** with **Retry**, like a typed one; when it cannot be sent now (another message is being sent, or a run you cannot add to) the words go to the message box; said while the workspace is being read, it waits for it (see [Running and supervising work](#running-and-supervising-work)). While it works the composer shows "Recording… 3 s", then "Transcribing… 12 s · faster-whisper / large-v3" (the route: your override, else the gateway default). A recording that is too short, silent or fails says so in a sentence. Transcription speed is the route's: faster-whisper large-v3 runs on the CPU of a Mac (about 25 s for a 4 s sentence, 9 s with the spoken language named); a smaller model such as `small` takes 1–2 s. A reply's speaker reads it aloud, with pause and resume; while a reply plays, the composer shows **Stop spoken reply**. The composer has no speaker button of its own.
 
 Recording and playback happen in the browser; transcription and synthesis use the gateway's durable media endpoints. Microphone access requires permission and a secure context (HTTPS or localhost). No speech model runs in the browser.
 
@@ -4793,16 +4800,14 @@ content, orange marks a pending human question or approval, and a small ring mar
 Reading clears unread only when loaded content is visible in the focused page. It never
 answers or dismisses a pending approval. Read receipts are local to this browser and account;
 Code and Assistant share them when served on the same origin. Existing history is baselined
-on first use. Regenerate the canonical compatibility snapshot with `npm run sync:sessions`;
-the normal build verifies its provenance. Other devices keep independent read state.
+on first use. Other devices keep independent read state.
 
 ### Message files and tool results
 
-The canonical AbstractUIC conversation snapshot (`npm run sync:conversation`) supplies the
-same message attachments, safe clickable links and structured tool-result viewer in both web
-clients. Files accompany the original user or assistant message, including restored history
-and file-only replies. File bytes load when opened through authenticated reads. The build
-verifies snapshot hashes; no sibling checkout is required to build the committed web app.
+AbstractUIC's conversation (`@abstractframework/panel-chat`) supplies the same message
+attachments, safe clickable links and structured tool-result viewer in both web clients. Files
+accompany the original user or assistant message, including restored history and file-only
+replies. File bytes load when opened through authenticated reads.
 
 
 ## Avatar conversation view
@@ -4858,6 +4863,58 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
+
+## [web 0.18.0] - 2026-12-14
+
+Takes AbstractUIC panel-chat 0.9.18 and ui-kit 0.9.33 (the floors are raised).
+
+- An automation's page is the same automation conversation as in AbstractObserver and
+  AbstractAssistant: the kit's header card (title and state, **Active**, **Run now** or **Stop
+  current**, **Edit**, **Details**, **Archive…**, the parameters as chips, the flow named as your
+  workflow list names it), then its runs as a chat (AbstractUIC's automation page, the same in the three apps). A run's
+  footer gives its attempts ("Failed after 3 attempts") and its run id in the tooltip. The automation's folder (short name, **Open
+  folder**, **Copy path**), its **Workspaces** line and a failed **Email result** are one line under
+  the card. Each run's task ends with **Context**, **Discuss this run** (a dialog asks your first
+  message), **Files**, **Open run** and **Ledger**. The runs scroll on their own and always keep most
+  of the height: when the full header would leave them less than 55% of the page, the header is one
+  row (Back, title, state, **Controls**) and the card opens over the runs. The folder opens in a
+  dialog. **Edit** opens the **Agent** panel; a chip opens it at that field. The box at the bottom
+  opens a discussion of the latest run (its **Retry** is the same request, for the same run). The
+  **Occurrences** fold and the folder's fold are gone; the `abstractcode.automation.panels` key is no
+  longer read.
+- Earlier errors are hidden in the chats: on an automation's page, earlier failed runs with their
+  tasks, including the ones you have not seen yet. One line at the top of the thread says how many,
+  and how many of them are new ("28 failed runs hidden, 6 new · Show"), with **Show** / **Hide**. The
+  newest run always shows. The choice is shared by the conversation and the automation pages and
+  kept for your account in this browser (`abstractcode.chat_view.v1:<account>`), hidden by default.
+  The **N new** figures count the results you have not seen, failed runs included; hidden failed
+  runs count as seen once the line that counts them has been on your screen (the line keeps saying
+  "N new" until you leave the automation).
+- Every chat (the conversation, an automation's page, the Docs drawer) shows two round buttons at the
+  bottom right while you scroll, to go to the beginning or to the latest message.
+- A message that could not be sent stays in the conversation, marked **Not sent** with the reason,
+  **Retry** (sends it once more; what you typed since stays in the box), **Edit** and **Delete**,
+  instead of the red "Could not send this message" line under the box. It stays with the
+  conversation and the account it was written in: another account never sees it (it is still there
+  if the same account signs back in on that page). A message the gateway accepted after you opened
+  another conversation was sent: a quiet note says so, with **Open that conversation**. If
+  you opened another conversation before the refusal came, it is said where you are, in the note
+  above the message box (with **Open that conversation**); if you leave a conversation that was never
+  started while it holds one, its words move to that note (once per message, never one you deleted).
+  Unchanged: a message waiting for the
+  workspace is held, not failed; **Stop** or **Cancel** on it puts its words back in the box; one
+  dropped because you opened another conversation is quoted in its note and never sent. A spoken
+  message is sent the same way: refused, it is **Not sent** with **Retry** (said while the workspace is
+  being read, it waits as before and, if it still cannot go, its words come back to the box with the
+  reason).
+- Only your **Stop** stops a reply that is starting: signing out, or opening an automation, while a
+  message is starting no longer cancels its run (the conversation shows the turn when you come
+  back). A **Stop** pressed while a message was starting is still finished after a reload, by the
+  page of the account that pressed it, and never by another account's.
+- The conversation, the Docs drawer and the session cards come from the installed AbstractUIC
+  packages instead of copies under `web/src/vendor/` (removed with `npm run sync:conversation`,
+  `sync:sessions`, `sync:docs` and the build's snapshot check): the app no longer ships the chat
+  twice.
 
 ## [web 0.17.2] - 2026-12-13
 
@@ -6942,13 +6999,9 @@ cd web
 npm run check:lock
 ```
 
-The conversation, the session cards and the Docs drawer are AbstractUIC snapshots under
-`web/src/vendor/`. `npm run build` runs `scripts/check_vendor_sources.mjs`, which fails unless
-every source file a snapshot's `provenance.json` records is byte-identical to the installed
-package in `node_modules`. After raising a kit floor, re-sync them from an AbstractUIC checkout
-at the published commit (`npm view @abstractframework/panel-chat@<version> gitHead`) with
-`npm run sync:conversation`, `npm run sync:sessions` and `npm run sync:docs`, and commit them
-with the lock.
+The conversation, the session cards and the Docs drawer are imported from the installed
+`@abstractframework/panel-chat` and `@abstractframework/ui-kit` packages, like every other kit
+component: raising a kit floor (and the lock) is all it takes to take a new kit.
 
 ## Releases
 

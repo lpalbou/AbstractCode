@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { useAvatarConversationPreferences } from "../vendor/abstractchat/conversation.js";
+import { useAvatarConversationPreferences } from "@abstractframework/panel-chat";
 
 /** The Conversation | Avatar switch. Code always opens on Conversation (operator rule 2026-11-07):
  * the view is state of this visit only and is never read back from the browser. The shared hook

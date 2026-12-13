@@ -22,7 +22,7 @@ import {
   waitAnswerPayload,
   waitResumeCommand,
 } from "./automations";
-import { AutomationsSection, NewAutomationDialog, automationPanelProps, folderRefreshKey, folderTitle } from "./automations_view";
+import { AutomationsSection, NewAutomationDialog, automationChatProps, automationHeaderProps, discussRun, folderRefreshKey, folderTitle, talkAttempts, workflowNameOf } from "./automations_view";
 import { AutomationCard } from "./sidebar_cards";
 import { servedSummary } from "./served_summary";
 
@@ -183,7 +183,7 @@ function stubClient(overrides: Partial<AutomationsClient> = {}): AutomationsClie
 }
 
 describe("the controller", () => {
-  it("R16.1: previewSchedule is the gateway's schedule-preview, and the panel (Edit form) gets it", async () => {
+  it("R16.1: previewSchedule is the gateway's schedule-preview, and the header card gets it", async () => {
     const client = stubClient();
     const ctl = new AutomationsController(client, vi.fn(), []);
     const trigger = { source_id: "schedule", source_version: 2, config: { kind: "daily", at: "08:00" } };
@@ -191,7 +191,7 @@ describe("the controller", () => {
     expect(client.calls).toEqual(['preview {"kind":"daily","at":"08:00"}']);
     await ctl.refresh();
     await ctl.select(INBOX);
-    const p = automationPanelProps(ctl, { openWorkspace() {}, openConversation() {}, openRun() {} } as any)!;
+    const p = automationHeaderProps(ctl, () => {})!;
     expect(p.previewSchedule).toBe(ctl.previewSchedule);
   });
 
@@ -237,19 +237,50 @@ describe("the controller", () => {
     const ctl = new AutomationsController(client, vi.fn(), []);
     await ctl.refresh();
     await ctl.select(INBOX);
-    const host = { openConversation: vi.fn(), openRun: vi.fn(), openWorkspace: vi.fn() };
-    const props = automationPanelProps(ctl, host)!;
-    await props.onDiscuss(6, "what changed?", { request_id: "req-6" });
+    const host = { openConversation: vi.fn(), openRun: vi.fn() };
+    // Discuss this run (the dialog): its request id is forwarded, so a retry is answered idempotently.
+    await discussRun(ctl, host, INBOX, 6, "what changed?", "req-6");
     expect(client.calls).toContain(`discuss ${INBOX} 6 req-6`);
     expect(host.openConversation).toHaveBeenCalledWith("discussion-session:x", "run-x", expect.stringContaining("its own workspace /own"));
-    await props.onCommand("automation.run_now", undefined, { command_id: "cid-2" });
-    expect(client.calls).toContain(`command ${INBOX} automation.run_now cid-2`);
-    await props.onSeen("att1:2");
+    const chat = automationChatProps(ctl)!;
+    await chat.onSeen!("att1:2");
     expect(client.calls).toContain(`seen ${INBOX} att1:2`);
-    props.onOpenRun("run-7");
-    expect(host.openRun).toHaveBeenCalledWith("run-7");
-    props.onOpenWorkspace?.(INBOX);
-    expect(host.openWorkspace).toHaveBeenCalledWith(INBOX);
+    const header = automationHeaderProps(ctl, () => {})!;
+    await header.onCommand("automation.run_now", undefined, { command_id: "cid-2" });
+    expect(client.calls).toContain(`command ${INBOX} automation.run_now cid-2`);
+  });
+
+  it("the header card's Edit and its chips open this app's Workflow panel, never the card's own dialog", async () => {
+    const ctl = new AutomationsController(stubClient(), vi.fn(), []);
+    await ctl.refresh();
+    await ctl.select(INBOX);
+    const onEdit = vi.fn();
+    const header = automationHeaderProps(ctl, onEdit)!;
+    expect(header.editOpen).toBe(false);
+    header.onEditOpenChange!(true, "schedule");
+    header.onEditOpenChange!(true);
+    header.onEditOpenChange!(false);
+    // A chip names its section: the Workflow panel's form opens there.
+    expect(onEdit.mock.calls).toEqual([[INBOX, "schedule"], [INBOX, undefined]]);
+  });
+
+  it("\"Talk about its latest run\": a Retry is the same request (the run it was written for, the first id)", () => {
+    let n = 0;
+    const talks = talkAttempts(() => `rid-${++n}`);
+    expect(talks.attempt("a\u0000hello", 3)).toEqual({ index: 3, requestId: "rid-1" });
+    // Run 4 became the latest meanwhile: the retry still goes to run 3, with the same id.
+    expect(talks.attempt("a\u0000hello", 4)).toEqual({ index: 3, requestId: "rid-1" });
+    expect(talks.attempt("a\u0000other", 4)).toEqual({ index: 4, requestId: "rid-2" });
+    talks.done("a\u0000hello");
+    expect(talks.attempt("a\u0000hello", 4)).toEqual({ index: 4, requestId: "rid-3" });
+  });
+
+  it("names the flow as the workflow list does (the Flow chip), or not at all", () => {
+    const list = [{ name: "Coder", bundleId: "coder", bundleVersion: "1.0.0", flowId: "main" }, { name: "Coder 2", bundleId: "coder", bundleVersion: "2.0.0", flowId: "main" }];
+    expect(workflowNameOf("coder@2.0.0:main", list)).toBe("Coder 2");
+    expect(workflowNameOf("coder@9.9.9:main", list)).toBe("Coder");
+    expect(workflowNameOf("other@1:main", list)).toBeUndefined();
+    expect(workflowNameOf("", list)).toBeUndefined();
   });
 });
 
@@ -498,11 +529,18 @@ describe("email automations (framework backlog 0992 WP6)", () => {
       <NewAutomationDialog open onClose={() => {}} target={{ flow_id: "@default", interface: "abstractcode.agent.v1" }} workflowLabel="the agent" initialPrompt="Summarise new mail" ctl={ctl} onCreated={() => {}} onOpenMyEmail={onOpenMyEmail} />,
     );
 
+  // The trigger choice "When an email arrives": a radio up to ui-kit 0.9.30, an option of the kind
+  // select from 0.9.31. Returns whether it is offered disabled, or null when it is not there.
+  const emailChoice = (html: string): { disabled: boolean } | null => {
+    const m = /<(?:input|option)\b([^>]*)\bvalue="email"([^>]*)>\s*When an email arrives/.exec(html);
+    return m ? { disabled: /\bdisabled=""/.test(m[1] + m[2]) } : null;
+  };
+
   it("the New automation dialog offers When an email arrives only with a usable account", async () => {
     const ctl = new AutomationsController(stubClient(), vi.fn(), []);
     await ctl.refresh();
     const ok = dialog(ctl, () => {});
-    expect(ok).toMatch(/<input type="radio" name="[^"]+" value="email"\/> When an email arrives/);
+    expect(emailChoice(ok)).toEqual({ disabled: false });
     // "Email me the result" is the kit's switch (ui-kit 0.3.3), labelled by the feature.
     expect(ok).toMatch(/role="switch"[^>]*data-action="notify-email"/);
     expect(ok).not.toContain('type="checkbox"');
@@ -510,20 +548,16 @@ describe("email automations (framework backlog 0992 WP6)", () => {
     const none = new AutomationsController(stubClient({ getMyEmail: vi.fn(async () => ({ configured: false, effective_enabled: false })) }), vi.fn(), []);
     await none.refresh();
     const html = dialog(none, () => {});
-    expect(html).toMatch(/disabled="" value="email"\/> When an email arrives/);
+    expect(emailChoice(html)).toEqual({ disabled: true });
     expect(html).toContain("Connect a mailbox first — ");
     expect(html).toContain('data-action="open-my-email"');
   });
 
-  it("hands the email status and My email to the panel's Edit form", async () => {
-    const ctl = new AutomationsController(stubClient(), vi.fn(), []);
-    await ctl.refresh();
-    await ctl.select(INBOX);
-    const openMyEmail = vi.fn();
-    const props = automationPanelProps(ctl, { openConversation: vi.fn(), openRun: vi.fn(), openWorkspace: vi.fn(), openMyEmail })!;
-    expect(props.emailStatus?.effective_enabled).toBe(true);
-    props.onOpenMyEmail?.();
-    expect(openMyEmail).toHaveBeenCalledTimes(1);
+  it("hands the email status and My email to the automation's Edit form (the Workflow panel's)", () => {
+    // The page's header card never opens its own form: Edit is the Workflow panel's
+    // AutomationDefinitionForm, which gets both from the app.
+    const app = readFileSync(join(__dirname, "app.tsx"), "utf8");
+    expect(app).toMatch(/<AutomationDefinitionForm[\s\S]*?emailStatus=\{automationsState\.emailStatus\}\s*onOpenMyEmail=\{openMyEmail\}/);
   });
 
   it("sends the dialog's email body unchanged", async () => {

@@ -3,7 +3,7 @@
 // read from the `GET /entities` row the `@` list loaded (`entityMentionCards`). The agent's chip,
 // or a name the loaded list does not hold, has no card (null).
 import React from "react";
-import { ChatAuthorMark, type ChatMessageMention } from "../vendor/abstractchat/conversation.js";
+import { ChatAuthorMark, type ChatMessageMention } from "@abstractframework/panel-chat";
 import type { EntityMentionCard } from "./mentions";
 import "./mention_card.css";
 

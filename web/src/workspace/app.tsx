@@ -1,15 +1,15 @@
-import {WorkflowChat, useWorkflowSession, conversationSnapshot, playConversationCue, conversationReply, presentInteraction, mentionResend, mentionsStoppedError, type ChatAuthor, type ChatMentionCandidate, type ChatMentionSent, type ChatMessageMention, type MentionResend} from "../vendor/abstractchat/conversation.js";
+import {WorkflowChat, useWorkflowSession, conversationSnapshot, playConversationCue, conversationReply, presentInteraction, mentionResend, mentionsStoppedError, type WorkflowChatSend, type ChatAuthor, type ChatMentionCandidate, type ChatMentionSent, type ChatMessageMention, type MentionResend} from "@abstractframework/panel-chat";
 import { useConversationView } from "./conversation_view";
 import { mentionCard } from "./mention_card";
 import { MENTIONS_UNAVAILABLE, agentNotAddressed, conversationWorkflowTurn, entityCandidates, entityMentionCards, entityMentions, filterMentionCandidates, foldRepeatedTurns, isSideTurn, mentionMessageKey, mentionRepeatOf, mentionRequestBody, mentionRoster, mentionsSummary, sendMentions, sentMessageMentions, startRunMentions, startedTurn, withLiveAuthors, withPendingMentions, withSentMentions, pendingMentionsFor, PENDING_MENTION_ID, type EntityMentionCard, type PendingMention, type StartedTurn } from "./mentions";
 import { guardedRunInput } from "./model_options_guard";
-import type { ModelOptions } from "@abstractframework/ui-kit";
+import type { AutomationEditSection, ModelOptions } from "@abstractframework/ui-kit";
 import type { IterationLimitApplied } from "@abstractframework/ui-kit";
 import { AUTOMATION_ITERATION_DEFAULT, runLimitsReceipt } from "./iteration_limit";
 import { ActivityAvatar, useVoiceLevel } from "@abstractframework/ui-kit";
-import "../vendor/abstractchat/conversation.css";
-import { sessionReadTarget, sessionOpeningReceipts } from "../vendor/abstractsessions/session_cards.js";
-import { createSessionReadClient, useSessionReads, sessionReadScope, SessionReadMarker, sessionContentRevision } from "../vendor/abstractsessions/session_cards.js";
+import "@abstractframework/panel-chat/panel_chat.css";
+import { sessionReadTarget, sessionOpeningReceipts } from "@abstractframework/ui-kit";
+import { createSessionReadClient, useSessionReads, sessionReadScope, SessionReadMarker, sessionContentRevision } from "@abstractframework/ui-kit";
 import { CodeDocsAssistant } from "./app_assistant";
 import { LoadingStatus } from "./loading_status";
 import {
@@ -106,11 +106,13 @@ import {
   AutomationsSection,
   NewAutomationDialog,
   useAutomations,
+  workflowNameOf,
   type AutomationHost,
 } from "./automations_view";
 import { listStaleAtFollow, needsYou, useEventsStart, useMeEvents } from "./me_events";
 import {
   readPreferences,
+  useShowErrors,
   writePreferences,
 } from "./preferences";
 // Kit gap K3 (ui-primitives 0030): the controller does not derive the "streaming unsupported" / malformed-delta notes.
@@ -163,7 +165,7 @@ import {
 import { liveConnectionNotice, unreachableBannerText } from "./live_connection";
 import { appSignInHolds, appSignInState, restorePageLocation, setAppSignInGuards, signInAgainNow, subscribeAppSignIn } from "./app_sign_in";
 import { appShortcut, turnWorkflowChoice, choicesForSelection, composerControls, composerHold, listsAfterRunEnd, pendingConversationChoice, selectionForTurn, turnNotReady, unresolvedChoice, workspaceReadiness, type Readiness } from "./workspace_readiness";
-import { draftAfterStart, holdStart, isMovedStart, movedNotice, movedStart, type StartFrom } from "./held_start";
+import { boxTakenBy, draftAfterStart, holdStart, isMovedStart, keepMessage, keptNotice, movedStart, type KeptMessage, type StartFrom } from "./held_start";
 import { ReadinessGate, useReadinessGate } from "./readiness_gate";
 import { backgroundOwner, backgroundReadsAllowed } from "./background_reads";
 import { coveringReadClient, shownUnread } from "./read_marks";
@@ -371,8 +373,15 @@ export function CodeWorkspace() {
   const [draft, setDraft] = useState("");
   const draftRef = useRef(draft);
   draftRef.current = draft;
-  // Messages a held start did not send because the person moved on: kept whole until dismissed.
-  const [unsent, setUnsent] = useState<string[]>([]);
+  // Messages kept whole above the message box until dismissed (held_start.ts KeptMessage).
+  const [unsent, setUnsent] = useState<KeptMessage[]>([]);
+  const unsentRef = useRef(unsent);
+  unsentRef.current = unsent;
+  // Messages that could not be sent in a conversation never started, by session: if the person
+  // leaves it (it has no card to come back to), they move to the kept note.
+  const strandable = useRef(new Map<string, string[]>());
+  // Earlier errors in the chats, shown or hidden: this account's choice in this browser (hidden by default).
+  const [showErrors, setShowErrors] = useShowErrors(identity);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   // The whole gateway is paused (`event: host` on the open run's stream): the message waits.
@@ -506,6 +515,9 @@ export function CodeWorkspace() {
       void automations.loadArchived();
   }, [archivedOpen.automations, automationsState.loaded, automationsState.archivedCount, automationsState.archived, automations]);
   const [automationView, setAutomationView] = useState(false);
+  // The conversation's chat is not on screen (an automation page is): a send that fails then is said in the kept note.
+  const automationViewRef = useRef(automationView);
+  automationViewRef.current = automationView;
   // ADR 0048: the Paused section of the automations list, closed at first.
   const [pausedOpen, setPausedOpen] = useState(false);
   const [newAutomationOpen, setNewAutomationOpen] = useState(false);
@@ -774,8 +786,7 @@ export function CodeWorkspace() {
     : undefined;
   // Automations open gateway sessions here: a Discuss fork becomes THIS
   // app's conversation (one session pool for every client).
-  const automationHost: Omit<AutomationHost, "openWorkspace"> = {
-    ...(openMyEmail ? { openMyEmail } : {}),
+  const automationHost: AutomationHost = {
     openConversation: (sessionId, runId, text) => {
       switchNotice.current = text || "";
       openConversation(sessionId, runId);
@@ -797,11 +808,14 @@ export function CodeWorkspace() {
    * show that automation and open the rail's Workflow panel bound to its
    * definition (task, schedule, workflow; a change saves a new revision).
    */
-  const openAutomationSettings = (automationId: string) => {
+  // A header chip's section: the Workflow panel's form opens there, focus on its first field.
+  const [automationSection, setAutomationSection] = useState<{ section: AutomationEditSection; n: number } | null>(null);
+  const openAutomationSettings = (automationId: string, section?: AutomationEditSection) => {
     if (!automationView || automationsState.selectedId !== automationId) {
       setAutomationView(true);
       void automations.select(automationId);
     }
+    setAutomationSection(section ? (now) => ({ section, n: (now?.n ?? 0) + 1 }) : null);
     setSidebarOpen(false);
     setRailPanel("agent");
   };
@@ -811,6 +825,8 @@ export function CodeWorkspace() {
     setRailPanel("workspace");
   };
   /** A new automation target is checked against that workflow's input schema before a revision is sent. */
+  /** The open automation's flow, named as the workflow list names it (the header's Flow chip). */
+  const automationWorkflowName = workflowNameOf(automationsState.detail?.definition?.target.workflow_id, catalog.workflows);
   const prepareAutomationTargetForCode = async (target: AutomationTarget): Promise<AutomationTarget> => {
     const next = target.flow_id === "@default" ? defaultWorkflow : catalog.workflows.find(w => `${w.bundleId}@${w.bundleVersion}` === ("bundle_ref" in target ? target.bundle_ref : "") && w.flowId === target.flow_id);
     if (!next) throw new Error("The selected workflow is no longer available. Refresh the workflow list.");
@@ -890,9 +906,11 @@ export function CodeWorkspace() {
     uploads.clear();
     setError("");
     setNotice("");
-    // A person's words never reach another account: the messages kept after a dropped start go, and
-    // a start still waiting for the workspace is cancelled.
+    // A person's words never reach another account: the messages kept after a dropped start go (the
+    // ones that could not be sent go with the chat, remounted per account), and a start still waiting
+    // for the workspace is cancelled.
     setUnsent([]);
+    strandable.current = new Map();
     heldStartRef.current?.abort();
     if (!identity) {
       setAttachments([]);
@@ -914,6 +932,17 @@ export function CodeWorkspace() {
     setPreferences(saved);
     setSelection(saved.workflow);
   }, [identity]);
+  // Leaving a conversation that was never started (no card to come back to): the messages that
+  // could not be sent there move to the kept note, whole (never stranded in a chat nobody can reopen).
+  const lastSession = useRef(session);
+  useEffect(() => {
+    const left = lastSession.current;
+    lastSession.current = session;
+    if (left.sessionId === session.sessionId) return;
+    const words = strandable.current.get(left.sessionId);
+    strandable.current.delete(left.sessionId);
+    if (words?.length && !left.runId) setUnsent((list) => words.reduce((now, text) => keepMessage(now, { kind: "stranded", text, from: { sessionId: left.sessionId, runId: "" } }), list));
+  });
   useEffect(() => {
     if (!identity) return;
     if (skipPreferenceWrite.current) {
@@ -1188,6 +1217,8 @@ export function CodeWorkspace() {
   const [heldStart, setHeldStart] = useState<AbortController | null>(null);
   const heldStartRef = useRef(heldStart);
   heldStartRef.current = heldStart;
+  // The send signals the person's Stop aborted (cancelCurrentRun): only those stop a starting run.
+  const stopPresses = useRef(new WeakSet<AbortSignal>());
   const controls = composerControls({ locked, stoppingStart, hold, heldStart: Boolean(heldStart), sending, paused });
   // The message box gets the focus back when the gate goes (it had nothing behind it to return to).
   useEffect(() => {
@@ -1349,9 +1380,12 @@ export function CodeWorkspace() {
     // only where it was asked: never in another conversation (held_start.ts). Never "Choose a
     // workflow first." for something that was still being read.
     if (!from && readiness.state !== "ready" && readiness.state !== "signed-out") {
-      const asked: StartFrom = { sessionId: session.sessionId, runId: session.runId, identity, epoch: authEpoch.current, draft: draftRef.current };
+      const asked: StartFrom = { sessionId: session.sessionId, runId: session.runId, identity, epoch: authEpoch.current, draft: boxTakenBy(text, draftRef.current) };
       const held = new AbortController();
-      const stop = () => held.abort();
+      // The person's Stop cancels it (cancelCurrentRun notes the signal); the chat unmounting does not.
+      const stop = () => queueMicrotask(() => {
+        if (signal && stopPresses.current.has(signal)) held.abort();
+      });
       if (signal?.aborted) held.abort();
       signal?.addEventListener("abort", stop, { once: true });
       setHeldStart(held);
@@ -1371,15 +1405,16 @@ export function CodeWorkspace() {
         setHeldStart((current) => (current === held ? null : current));
       }
       if (outcome === "moved") {
-        if (text.trim()) setUnsent((list) => [...list, text.trim()]);
+        if (text.trim()) setUnsent((list) => keepMessage(list, { kind: "moved", text: text.trim() }));
         throw movedStart();
       }
       if (outcome === "go") return startTurnRef.current(text, signal, mentions, asked);
     }
     const notReady = turnNotReady(from ? readiness : readinessWaiter.current() ?? readiness);
     if (notReady) throw new Error(notReady);
-    // What the message box held when this start was asked: only that is cleared once it goes.
-    const askedDraft = from?.draft ?? draftRef.current;
+    // What of the message box this start took (nothing for a Retry of an earlier message): only that
+    // is cleared once it goes; what the person typed since stays.
+    const askedDraft = from?.draft ?? boxTakenBy(text, draftRef.current);
     if (selection === GATEWAY_DEFAULT && catalog.gatewayDefault.status === "unavailable")
       throw new Error(
         `Gateway default: ${catalog.gatewayDefault.reason}. Choose a workflow from the list.`,
@@ -1469,11 +1504,27 @@ export function CodeWorkspace() {
         sessionRef.current.sessionId === startedSession &&
         identityRef.current === startedIdentity &&
         authEpoch.current === startedEpoch;
+      // Only the person's Stop stops the run: the chat aborts this signal on Stop and then calls
+      // `onCancel` with it (cancelCurrentRun notes it), but also when it unmounts (another view, a
+      // sign-out), which is not a Stop. Decided once Stop's `onCancel` has run, and only for the
+      // account that started it: nothing is cancelled or remembered for anyone else.
+      let personStopped = false;
+      // The wait for the start ends early only on the person's Stop (never on an unmount: the start
+      // finishes and its turn is recorded for when the person comes back).
+      let stopWaiting: (reason: unknown) => void = () => undefined;
+      const stoppedWaiting = new Promise<never>((_, reject) => (stopWaiting = reject));
+      stoppedWaiting.catch(() => undefined);
       const onStop = () => {
-        pendingStop = rememberStopWhileStarting(startedSession, sentAt);
-        if (!sameConversation()) return;
-        setStopping({ pressId: pendingStop, runId: "", text: text.trim() });
-        setDraft((current) => draftAfterStart(current, askedDraft));
+        queueMicrotask(() => {
+          if (!signal || !stopPresses.current.has(signal)) return;
+          stopWaiting(new DOMException("Stopped while the run was starting.", "AbortError"));
+          if (identityRef.current !== startedIdentity || authEpoch.current !== startedEpoch) return;
+          personStopped = true;
+          pendingStop = rememberStopWhileStarting(startedSession, startedIdentity, sentAt);
+          if (!sameConversation()) return;
+          setStopping({ pressId: pendingStop, runId: "", text: text.trim() });
+          setDraft((current) => draftAfterStart(current, askedDraft));
+        });
       };
       const endStopping = () => setStopping((now) => (now?.pressId === pendingStop ? null : now));
       signal?.addEventListener("abort", onStop, { once: true });
@@ -1483,7 +1534,7 @@ export function CodeWorkspace() {
       });
       void starting.then(
         (answer) => {
-          if (!signal?.aborted) return;
+          if (!personStopped) return;
           // A message the agent was not addressed in started no run: nothing to stop.
           const runId = answer?.agent === "not_addressed" ? "" : String(answer?.run_id || "");
           if (!runId) {
@@ -1507,7 +1558,7 @@ export function CodeWorkspace() {
           }
         },
         (e) => {
-          if (!signal?.aborted) return;
+          if (!personStopped) return;
           // A reload cut the start: the stop stays remembered for the next page (finishPendingStops).
           if (unloadingRef.current) return;
           forgetStopWhileStarting(pendingStop);
@@ -1519,14 +1570,7 @@ export function CodeWorkspace() {
             setError("The gateway did not answer the start, so Code cannot tell whether a reply began. If one appears in this conversation, stop it.");
         },
       );
-      const result = signal
-        ? await Promise.race([
-            starting,
-            new Promise<never>((_, reject) =>
-              signal.addEventListener("abort", () => reject(new DOMException("Stopped while the run was starting.", "AbortError")), { once: true }),
-            ),
-          ])
-        : await starting;
+      const result = signal ? await Promise.race([starting, stoppedWaiting]) : await starting;
       signal?.removeEventListener("abort", onStop);
       // A started run needs its id; a message the agent was not addressed in needs its recorded
       // turn (`turn_id`): either missing throws.
@@ -1538,13 +1582,14 @@ export function CodeWorkspace() {
       const mentionsField = shown.length ? { mentions: shown } : {};
       // The conversation may already show this new run (it follows its session's newest run on a
       // slow start): that is this start, not a change of conversation.
-      if (
-        sessionRef.current.sessionId !== startedSession ||
-        (sessionRef.current.runId !== startedRun && sessionRef.current.runId !== started.runId) ||
-        identityRef.current !== startedIdentity ||
-        authEpoch.current !== startedEpoch
-      )
-        throw staleSendAbort();
+      const sameAccount = identityRef.current === startedIdentity && authEpoch.current === startedEpoch;
+      // The gateway accepted it in its conversation while the person opened another one: it was
+      // sent (never "Not sent"); said quietly where they are, with the way back.
+      if (sameAccount && sessionRef.current.sessionId !== startedSession) {
+        if (text.trim()) setUnsent((list) => keepMessage(list, { kind: "sent", text: text.trim(), from: { sessionId: startedSession, runId: started.runId || startedRun } }));
+        return started;
+      }
+      if (!sameAccount || (sessionRef.current.runId !== startedRun && sessionRef.current.runId !== started.runId)) throw staleSendAbort();
       if (!started.agentAddressed) {
         // No agent run: the conversation opens on the person's recorded turn when the gateway names
         // its run (finished: no spinner, no answer to wait for), else stays where it is; the
@@ -1739,11 +1784,21 @@ export function CodeWorkspace() {
     writeRoute(followTurn.sessionId, followTurn.runId);
   }, [followTurn, session.sessionId, session.runId, identity, queue.length, sending, mentioning, snapshot.status, snapshot.run?.run_id, unaddressedTurn]);
 
-  // Press to talk (like the terminal's Space): releasing the microphone SENDS
-  // what was said, after anything already typed. While a start is in flight,
-  // or when the send fails, the words stay in the draft — never lost.
+  // Press to talk (like the terminal's Space): releasing the microphone SENDS what was said, after
+  // anything already typed, through the chat (`sendRef`: panel-chat's own send, the same rules as
+  // Send): a refusal is the "Not sent" message with Retry; a stopped send, or one the chat cannot make
+  // now, puts the words in the box; one stopped after the person opened another conversation
+  // ("moved") is kept whole in the note. While the workspace is being waited for, Send is held, so
+  // the start is held instead (held_start.ts): it goes in the conversation it was said in once the
+  // wait ends; if it still cannot go, its words come back to the box with the reason.
+  const chatSend = useRef<WorkflowChatSend | null>(null);
   async function sendSpoken(transcript: string) {
     const message = spokenMessage(draft, transcript);
+    if (!(hold || heldStart) && chatSend.current) {
+      const outcome = await chatSend.current(message);
+      if (outcome === "moved") setUnsent((list) => keepMessage(list, { kind: "moved", text: message.trim() }));
+      return;
+    }
     if (sending) {
       setDraft(message);
       return;
@@ -1829,14 +1884,48 @@ export function CodeWorkspace() {
   async function send(text: string, opts?: { signal?: AbortSignal; mentions?: readonly ChatMentionSent[] }) {
     const askedBy = identityRef.current;
     const askedEpoch = authEpoch.current;
+    const asked = { sessionId: sessionRef.current.sessionId, runId: sessionRef.current.runId };
     try {
       await sendMessage(text, opts);
+      forgetStrandable(asked.sessionId, text);
     } catch (reason) {
       if (isMovedStart(reason)) return;
       // Signed out (or in as someone else) while it waited: nothing of it reaches the next account.
       if (identityRef.current !== askedBy || authEpoch.current !== askedEpoch) return;
+      if (reason instanceof DOMException && reason.name === "AbortError") throw reason;
+      // It failed while its conversation's chat was not on screen (the person opened another
+      // conversation, or an automation page): said in the kept note, with the reason, the words and
+      // a way back to where it was written (no bubble could hold it).
+      if (sessionRef.current.sessionId !== asked.sessionId || automationViewRef.current) {
+        if (text.trim()) setUnsent((list) => keepMessage(list, { kind: "failed", text: text.trim(), reason: formatError(reason), from: asked }));
+        return;
+      }
+      // "Not sent" in this conversation (the chat's bubble, with Retry): one entry per message (a
+      // failed Retry is the same message).
+      if (text.trim()) strandable.current.set(asked.sessionId, [...(strandable.current.get(asked.sessionId) || []).filter((t) => t !== text.trim()), text.trim()]);
       throw reason;
     }
+  }
+  function bubbleShown(sessionId: string, text: string) {
+    const words = text.trim();
+    if (!unsentRef.current.some((k) => k.kind === "stranded" && k.from?.sessionId === sessionId && k.text.trim() === words)) return;
+    queueMicrotask(() => {
+      setUnsent((list) => list.filter((k) => !(k.kind === "stranded" && k.from?.sessionId === sessionId && k.text.trim() === words)));
+      // Leaving it again moves it back to the note.
+      strandable.current.set(sessionId, [...(strandable.current.get(sessionId) || []).filter((t) => t !== words), words]);
+    });
+  }
+  function forgetDeletedUnsent(sessionId: string, shown: string) {
+    const list = strandable.current.get(sessionId) || [];
+    const words = (t: string) => t.replace(/\s+/g, " ").trim();
+    // The bubble's words as drawn; a single entry is the one deleted whatever the drawing did to them.
+    const gone = list.find((t) => words(t) === words(shown)) ?? (list.length === 1 ? list[0] : undefined);
+    if (gone) forgetStrandable(sessionId, gone);
+  }
+  function forgetStrandable(sessionId: string, text: string) {
+    const left = (strandable.current.get(sessionId) || []).filter((t) => t !== text.trim());
+    if (left.length) strandable.current.set(sessionId, left);
+    else strandable.current.delete(sessionId);
   }
   async function sendMessage(text: string, opts?: { signal?: AbortSignal; mentions?: readonly ChatMentionSent[] }) {
     const mentions = opts?.mentions ?? [];
@@ -1929,7 +2018,9 @@ export function CodeWorkspace() {
     mentioning,
   ]);
 
-  async function cancelCurrentRun(): Promise<void> {
+  async function cancelCurrentRun(signal?: AbortSignal): Promise<void> {
+    // The person's Stop (startTurn reads it: an abort without it is not a Stop).
+    if (signal) stopPresses.current.add(signal);
     // A start in flight has no run to cancel yet: WorkflowChat aborted the send's signal, and
     // startTurn stops the run the gateway returns (never a cancel of the previous run).
     // Stop on a start that waits for the workspace cancels that start (the same as the note's Cancel).
@@ -1973,13 +2064,14 @@ export function CodeWorkspace() {
   // (a reload): finish that stop now, retrying every 3 s while its run is not listed yet. The loop
   // pauses while the tab is hidden (a slow gateway pays for every list).
   useEffect(() => {
-    if (!connection.connected) return;
+    if (!connection.connected || !identity) return;
     let alive = true;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const run = () => {
       timer = undefined;
       if (typeof document !== "undefined" && document.hidden) return;
-      void finishPendingStops().then(({ waiting, choices, dropped }) => {
+      // Only this account's stops (start_stop.ts: a stop belongs to the account that pressed it).
+      void finishPendingStops(identity, undefined, () => identityRef.current).then(({ waiting, choices, dropped }) => {
         if (!alive) return;
         setStopChoices(choices);
         if (dropped.length) setStopMisses((list) => [...list, ...dropped]);
@@ -2298,11 +2390,12 @@ export function CodeWorkspace() {
           busy={automationsState.busy}
           disabled={!connection.connected}
           emailStatus={automationsState.emailStatus}
-          onOpenMyEmail={automationHost.openMyEmail}
+          onOpenMyEmail={openMyEmail}
           onRevise={(changes, expected) => automations.revise(automationDetail.automationId, changes, expected)}
           previewSchedule={automations.previewSchedule}
           prepareTarget={prepareAutomationTargetForCode}
           workflowPickerOptions={{ interfaceId: CODE_AGENT_INTERFACE, workflows: { ...catalog.executable, reload: () => void catalog.refresh() } }}
+          openSection={automationSection}
         />
 
         </>
@@ -2618,10 +2711,7 @@ export function CodeWorkspace() {
         <div className="code-content">
           {automationView ? (
             <AutomationMain
-              prepareTarget={prepareAutomationTargetForCode}
-              workflowPickerOptions={{ interfaceId: CODE_AGENT_INTERFACE, workflows: { ...catalog.executable, reload: () => void catalog.refresh() } }}
               ctl={automations}
-              availableTools={catalog.tools.filter(t => t.enabled).map(t => t.name)}
               host={automationHost}
               voiceCapability={voiceCapability}
               voicePreferences={voicePreferences}
@@ -2629,12 +2719,22 @@ export function CodeWorkspace() {
               onClose={() => setAutomationView(false)}
               onEdit={openAutomationSettings}
               onEditWorkspaces={openAutomationWorkspaces}
+              {...(automationWorkflowName ? { workflowName: automationWorkflowName } : {})}
+              showErrors={showErrors}
+              onShowErrorsChange={setShowErrors}
+              nowMs={automationNowMs}
             />
           ) : (
           <main
             className="code-conversation"
             id="code-conversation"
             tabIndex={-1}
+            // A message deleted from its "Not sent" bubble is not kept for the note on leaving
+            // (panel-chat gives a WorkflowChat host no Delete callback: its button, and the bubble's words).
+            onClickCapture={(e) => {
+              const bubble = (e.target as Element | null)?.closest?.('[data-action="discard-unsent"]')?.closest(".pc-chat-item--unsent");
+              if (bubble) forgetDeletedUnsent(session.sessionId, bubble.querySelector(".pc-chat-content")?.textContent || "");
+            }}
           >
             {/* This client's trouble reaching the gateway: the page's one notice (operator 2026-11-08),
                 with Retry now / Stop retrying. The run's own state stays the view's (status bar). */}
@@ -2742,19 +2842,26 @@ export function CodeWorkspace() {
                 AbstractGateway is paused — your message waits until it is resumed
               </div>
             ) : null}
-            {unsent.map((text, index) => (
-              <div className="code-notice code-unsent" role="status" data-field="unsent" key={`${index}:${text.slice(0, 20)}`}>
-                <span>{movedNotice(text)}</span>
-                <button type="button" onClick={() => void copy_text(text)}>Copy</button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setDraft((current) => (current.trim() ? `${current}\n${text}` : text));
-                    setUnsent((list) => list.filter((_, at) => at !== index));
-                  }}
-                >
-                  Put in the message box
-                </button>
+            {unsent.map((kept, index) => (
+              <div className="code-notice code-unsent" role="status" data-field="unsent" data-kind={kept.kind} key={`${kept.kind}:${kept.text}`}>
+                <span>{keptNotice(kept)}</span>
+                {kept.from?.runId && kept.from.sessionId !== session.sessionId ? (
+                  <button type="button" onClick={() => openConversation(kept.from!.sessionId, kept.from!.runId)}>Open that conversation</button>
+                ) : null}
+                {kept.kind === "sent" ? null : (
+                  <>
+                    <button type="button" onClick={() => void copy_text(kept.text)}>Copy</button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setDraft((current) => (current.trim() ? `${current}\n${kept.text}` : kept.text));
+                        setUnsent((list) => list.filter((_, at) => at !== index));
+                      }}
+                    >
+                      Put in the message box
+                    </button>
+                  </>
+                )}
                 <button aria-label="Dismiss" onClick={() => setUnsent((list) => list.filter((_, at) => at !== index))}>
                   <Icon name="x" size={13} />
                 </button>
@@ -2844,6 +2951,9 @@ export function CodeWorkspace() {
               messageProps={{
                 renderMentionCard: (mention) => mentionCard(mention, entityCards.current?.identity === identity ? entityCards.current.cards : null),
                 renderFooter: (message) => {
+                  // A "Not sent" bubble on screen again (browser Back to a conversation never started):
+                  // its words are there to Retry, so the kept note for them goes (one place, one send).
+                  if (message.unsent) bubbleShown(session.sessionId, message.content);
                   // The shared card owns the pending reply's body indicator.
                   if (String(message.id || "").startsWith(PENDING_MENTION_ID)) return null;
                   const status = message.runId === session.runId ? snapshot.status : catalog.sessionActivity[session.sessionId]?.content.find((c) => c.runId === message.runId)?.status;
@@ -2869,7 +2979,12 @@ export function CodeWorkspace() {
               draft={draft}
               onDraftChange={setDraft}
               onSend={send}
+              sendRef={chatSend}
+              showErrors={showErrors}
+              onShowErrorsChange={setShowErrors}
               mentionCandidates={mentionCandidates}
+              // The chat's one conversation identity (panel-chat: what could not be sent stays with
+              // it; the account is part of it, so nothing of one account shows for another).
               mentionSessionKey={`${identity}:${session.sessionId}`}
               mentionsUnavailable={mentionsOff === identity ? MENTIONS_UNAVAILABLE : null}
               mentionStatus={mentionStatus?.sessionId === session.sessionId ? mentionStatus.text : null}

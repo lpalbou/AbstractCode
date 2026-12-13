@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { automationHeader } from "./drawer_navigation";
 
 // AbstractCode served THROUGH the gateway at /apps/code/ (the app-server kit's
 // mount contract). Driven by a harness that starts a gateway managing this
@@ -37,18 +38,24 @@ test("works under /apps/code/: automations, approval, folder and discuss", async
   await expect(row.locator('[data-field="cadence"]')).toBeVisible();
   await expect(row.getByRole("switch")).toHaveCount(0);
   const main = page.locator(".code-automation-main");
-  await expect(main.getByRole("button", { name: "Approve" }).first()).toBeVisible({ timeout: 45_000 });
-  await main.getByRole("button", { name: "Approve" }).first().click();
-  await expect(main.locator('.af-auto-occ[data-index="1"] .af-auto-turn__status')).toHaveText("completed", { timeout: 45_000 });
+  const approval = main.locator(".pc-workflow-interaction");
+  await expect(approval.getByRole("button", { name: "Allow", exact: true })).toBeVisible({ timeout: 45_000 });
+  await approval.getByRole("button", { name: "Allow", exact: true }).click();
+  await expect(approval).toHaveCount(0, { timeout: 45_000 });
+  await expect(main.locator(".pc-chat-item--live")).toHaveCount(0, { timeout: 45_000 });
 
-  // The automation's folder, through the mount.
-  const folder = main.getByRole("region", { name: "Automation folder" });
+  // The automation's folder, through the mount (the facts line's open-folder icon shows it).
+  await (await automationHeader(page)).locator('.code-auto-facts [data-action="open-folder"]').click();
+  const folder = page.getByRole("region", { name: "Automation folder" });
   await expect(folder.locator('[data-path="tick.txt"]')).toBeVisible({ timeout: 15_000 });
+  await page.keyboard.press("Escape");
 
-  // Discuss run #1: the fork opens here as a conversation, and asks before its tool.
-  await main.locator('.af-auto-occ[data-index="1"] [data-action="discuss"]').click();
-  await main.getByLabel("Your message").fill("What did run 1 write?");
-  await main.getByRole("button", { name: "Start discussion" }).click();
+  // Discuss run #1 (its task footer, then the dialog): the fork opens here as a conversation, and
+  // asks before its tool.
+  await main.locator('[data-foot="task"][data-run-index="1"] [data-action="discuss"]').click();
+  const discuss = page.getByRole("dialog", { name: "Discuss this run · Run #1" });
+  await discuss.getByLabel("Your message").fill("What did run 1 write?");
+  await discuss.getByRole("button", { name: "Start discussion" }).click();
   await expect(page).toHaveURL(/\/apps\/code\/#session=discussion-session/);
   await expect(page.getByRole("button", { name: "Allow", exact: true })).toBeVisible({ timeout: 30_000 });
   await page.getByRole("button", { name: "Allow", exact: true }).click();

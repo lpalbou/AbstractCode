@@ -6,10 +6,10 @@ import React from "react";
 import { readFileSync } from "node:fs";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
-import { WorkflowChat } from "../vendor/abstractchat/conversation.js";
+import { WorkflowChat } from "@abstractframework/panel-chat";
 
 const css = readFileSync(new URL("./workspace.css", import.meta.url), "utf8");
-const vendoredCss = readFileSync(new URL("../vendor/abstractchat/conversation.css", import.meta.url), "utf8");
+const vendoredCss = readFileSync(new URL("../../node_modules/@abstractframework/panel-chat/src/panel_chat.css", import.meta.url), "utf8");
 const appSource = readFileSync(new URL("./app.tsx", import.meta.url), "utf8");
 
 describe("one message look: the shared panel-chat default", () => {

@@ -1,4 +1,4 @@
-import { expect, type Page } from "@playwright/test";
+import { expect, type Locator, type Page } from "@playwright/test";
 
 // Round 5: the right panel is the kit rail drawer with one icon per subject:
 // Activity, Files, Model, Workflow, Workspace, Tools, Skills, Voice. Each is
@@ -44,4 +44,22 @@ export async function openWorkflowInputs(page: Page) {
 export async function closeWorkspaceDrawer(page: Page) {
   const collapse = page.locator('.code-rail .af-rail__section:not([hidden]) [data-action="collapse-panel"]');
   if (await collapse.count() && await collapse.first().isVisible()) await collapse.first().click();
+}
+
+/**
+ * The automation page's header (the card and this app's facts line): on a page too short for the
+ * full header it is behind Controls (panel-chat AutomationView's compact row); this opens it when
+ * needed and returns the header.
+ */
+export async function automationHeader(page: Page): Promise<Locator> {
+  const main = page.locator(".code-automation-main");
+  const view = main.locator(".pc-automation-view");
+  await expect(view).toBeVisible();
+  if ((await view.getAttribute("data-header")) === "compact") {
+    const toggle = main.locator('[data-action="toggle-header"]');
+    if ((await toggle.getAttribute("aria-expanded")) !== "true") await toggle.click();
+  }
+  const head = main.locator(".pc-automation-view__head");
+  await expect(head).toBeVisible();
+  return head;
 }

@@ -1,5 +1,4 @@
-import { SessionCard, AutomationCard as SharedAutomationCard, type SessionActivity } from "../vendor/abstractsessions/session_cards.js";
-import "../vendor/abstractsessions/session_cards.css";
+import { SessionCard, AutomationCard as SharedAutomationCard, type SessionActivity } from "@abstractframework/ui-kit";
 // The sidebar cards (round 4, DESIGN §3): full drawer width, no leading icon, an 8/12 px rhythm.
 //
 // - Active conversations use AbstractUIC SessionCard. Archived restore rows keep a date/count summary. The tool
@@ -8,10 +7,8 @@ import "../vendor/abstractsessions/session_cards.css";
 // - Automations use the same shared card shell, with Watch run/schedule/next facts.
 import React, { useLayoutEffect, useRef, useState } from "react";
 import {
-  AfSwitch,
   AfModal,
   automationControls,
-  controlHint,
   type AutomationSummary,
 } from "@abstractframework/ui-kit";
 
@@ -209,47 +206,6 @@ export function ConversationCard(props: {
       {props.renameError ? <p className="code-inline-error" id={errorId} role="alert">{props.renameError}</p> : null}
       {props.confirm}
     </div>
-  );
-}
-
-/** An approval (any wait on a person) is pending on this automation. */
-export function automationIsWaiting(s: Pick<AutomationSummary, "attention">): boolean {
-  return s.attention.pending_waits > 0;
-}
-
-export function WaitingBadge(): React.ReactElement {
-  return (
-    <span className="code-waiting-badge" data-field="waiting">
-      waiting for you
-    </span>
-  );
-}
-
-/** The Active switch of a card or the header: kit rule for availability, kit hint as tooltip. */
-export function AutomationActiveSwitch(props: {
-  summary: AutomationSummary;
-  busy: boolean;
-  onToggle(): void;
-  className?: string;
-  variant?: "inline" | "sm";
-  /** Track and thumb only (the card): the name "Active" is the accessible name and the tooltip. */
-  iconOnly?: boolean;
-}): React.ReactElement {
-  const c = automationControls(props.summary, [], props.busy).active;
-  return (
-    <AfSwitch
-      className={`${props.className ?? ""}${props.iconOnly ? " code-switch-icon-only" : ""}`.trim() || undefined}
-      variant={props.variant ?? "sm"}
-      action="active"
-      label={props.iconOnly ? <span className="code-visually-hidden">Active</span> : "Active"}
-      ariaLabel="Active"
-      checked={props.summary.status === "active"}
-      unavailableReason={c.enabled || props.busy ? null : c.reason ?? "Not available now."}
-      reasonVisible={false}
-      busy={props.busy}
-      hint={props.iconOnly ? `Active\n${controlHint("active", props.summary)}` : controlHint("active", props.summary)}
-      onChange={() => props.onToggle()}
-    />
   );
 }
 

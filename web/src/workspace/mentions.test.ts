@@ -19,7 +19,7 @@ import {
   startRunMentions,
 } from "./mentions";
 import type { WorkflowDefinition } from "./catalog";
-import { mentionResend, mentionsStoppedError, unsentMentionsOf } from "../vendor/abstractchat/conversation.js";
+import { mentionResend, mentionsStoppedError, unsentMentionsOf } from "@abstractframework/panel-chat";
 
 const httpError = (status: number, body: unknown) =>
   new GatewayHttpError(typeof (body as { detail?: unknown })?.detail === "string" ? (body as { detail: string }).detail : `Gateway request failed (${status})`, {

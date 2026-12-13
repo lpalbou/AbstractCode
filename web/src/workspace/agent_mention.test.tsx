@@ -7,7 +7,7 @@ import { readFileSync } from "node:fs";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { WorkflowChat } from "../vendor/abstractchat/conversation.js";
+import { WorkflowChat } from "@abstractframework/panel-chat";
 import { conversationRestore } from "./conversation_restore";
 import { createWorkflowTransport } from "./session_transport";
 import { StreamGate } from "./stream_gate";

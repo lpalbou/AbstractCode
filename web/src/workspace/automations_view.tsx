@@ -1,37 +1,45 @@
-import { AutomationWorkflowPicker, type AutomationWorkflowPickerOptions, automationToolSelection, withAutomationTools } from "@abstractframework/ui-kit";
-/**
- * Automations in the AbstractCode web app: a sidebar section (every
- * automation of the signed-in gateway user, state as text + icon, what runs
- * now, the next run) and, for the selected one, the kit's shared
- * `AutomationPanel` (with the chat renderer) plus its folder, browsed through
- * the gateway's run-workspace routes. "New automation" is the kit's
- * `AfScheduleDialog` with the conversation's workflow as target.
- *
- * The list/rows and the panel wiring are hook-free so tests render them in
- * any state; `useAutomations` only subscribes to the controller and polls.
- */
-import React, { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { createPortal } from "react-dom";
-import { LoadingStatus } from "./loading_status";
-import { ArchivedFooter, ArchivedRow, PanelHeader, PausedFooter, panelIds } from "./sidebar_panels";
-import { AutomationCard } from "./sidebar_cards";
-// Canonical consumption-aware panel; the installed UI-kit peer predates visibility receipts.
-import { AutomationPanel } from "../vendor/abstractsessions/automation_panel.js";
-import { AutomationHeaderBar } from "./automation_header";
-import { copy_text } from "../lib/clipboard";
-import { DetailDisclosure, detailPanelIds, useDetailPanels, useTimelineSlot, type DetailPanelsState } from "./detail_panels";
 import {
+  AfModal,
   AfScheduleDialog,
+  AutomationWorkflowPicker,
+  CONTROL_HINTS,
+  DISCUSS_LABEL,
   Icon,
   apiErrorText,
+  automationControls,
+  automationToolSelection,
+  gatewayApiPath,
+  occurrenceViews,
+  withAutomationTools,
   type ApiError,
-  type VoicePreferences,
-  type AutomationTarget,
   type AutomationCommandType,
+  type AutomationEditSection,
+  type AutomationHeaderCardProps,
   type AutomationSummary,
+  type AutomationTarget,
+  type AutomationWorkflowPickerOptions,
   type DiscussResponse,
+  type OccurrenceRow,
+  type VoicePreferences,
 } from "@abstractframework/ui-kit";
-import { automationRenderers, renderAutomationTurn, openGatewayResource, WorkspaceBrowser, type AutomationPanelWithMarkdownProps } from "@abstractframework/panel-chat";
+import { AutomationView, WorkspaceBrowser, openGatewayResource, renderAutomationText, type AutomationChatProps, type RunContextReader } from "@abstractframework/panel-chat";
+/**
+ * Automations in the AbstractCode web app: a sidebar section (every automation of the signed-in
+ * gateway user, state as text + icon, what runs now, the next run) and, for the selected one, the
+ * same automation conversation as AbstractObserver's and AbstractAssistant's: the kit's
+ * `AutomationHeaderCard`, then its runs as panel-chat's `AutomationChat`, plus its folder, browsed
+ * through the gateway's run-workspace routes. "New automation" is the kit's `AfScheduleDialog` with
+ * the conversation's workflow as target.
+ *
+ * The list/rows and the page's wiring are hook-free so tests render them in any state;
+ * `useAutomations` only subscribes to the controller and polls.
+ */
+import React, { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { LoadingStatus } from "./loading_status";
+import { ArchivedFooter, ArchivedRow, PanelHeader, PausedFooter, panelIds, workspaceLabel } from "./sidebar_panels";
+import { AutomationCard } from "./sidebar_cards";
+import { LastNotificationLine, failedNotification } from "./last_notification";
+import { copy_text } from "../lib/clipboard";
 
 import {
   AUTOMATIONS_POLL_MS,
@@ -45,7 +53,7 @@ import {
 } from "./automations";
 import { proxyGatewayFetch } from "./session_files";
 import { useWorkspaceVoice } from "./voice_tools";
-import { newId } from "./transport";
+import { gatewayRequest, newId } from "./transport";
 import { CodeWorkspaceFolders, codeWorkspaceRequest } from "./workspace_folders";
 import { AutomationWorkspacesLine, automationWorkspace, withAutomationWorkspace } from "./automation_workspaces";
 import type { RunWorkspace } from "./settings_panel";
@@ -265,18 +273,18 @@ export function AutomationsSection(props: {
 }
 
 export type AutomationHost = {
-  /** Show a run's folder in the automation's folder pane (the automation id = its own folder). */
-  openWorkspace(runId: string): void;
   /** Open a gateway session as this app's conversation (a started discussion, a run). */
   openConversation(sessionId: string, runId: string, notice?: string): void;
   /** Open an occurrence run as a conversation (its session is read from the gateway). */
   openRun(runId: string): void;
-  /** Open the gateway console's My email (absent when the gateway URL is unknown). */
-  openMyEmail?(): void;
 };
 
-/** The kit panel's props for the selected automation (null when nothing is open). */
-export function automationPanelProps(ctl: AutomationsController, host: AutomationHost): AutomationPanelWithMarkdownProps | null {
+/**
+ * The header card's props for the selected automation (null when nothing is open). Edit is this
+ * app's Workflow panel (its form, its revision): the card's Edit button and its chips open it, never
+ * the card's own dialog.
+ */
+export function automationHeaderProps(ctl: AutomationsController, onEdit: (automationId: string, section?: AutomationEditSection) => void): AutomationHeaderCardProps | null {
   const d = ctl.state.detail;
   if (!d) return null;
   const id = d.automationId;
@@ -288,26 +296,73 @@ export function automationPanelProps(ctl: AutomationsController, host: Automatio
     busy: ctl.state.busy,
     previewSchedule: ctl.previewSchedule,
     ...(ctl.state.error ? { error: ctl.state.error } : {}),
-    // The panel mints one id per user action and reuses it on a transport
-    // retry: forward it so the gateway answers the retry idempotently.
+    // The card mints one id per user action and reuses it on a transport retry: forwarded, so the
+    // gateway answers the retry idempotently.
     onRevise: (changes, expected, meta) => ctl.revise(id, changes, expected, meta?.command_id),
     onCommand: (type, _payload, meta) => ctl.command(id, type as AutomationCommandType, meta?.command_id),
-    onDiscuss: async (index, prompt, meta) => {
-      const r: DiscussResponse = await ctl.discuss(id, index, prompt, meta?.request_id);
-      // The fork is a real chat: this app switches to it, in place.
-      host.openConversation(r.session_id, r.run_id, discussionNotice(index, r));
-      return r;
-    },
-    onSeen: (cursor) => ctl.seen(id, cursor),
-    onLoadMore: () => void ctl.loadMore(),
-    onOpenRun: (runId) => host.openRun(runId),
-    onOpenWorkspace: (runId) => host.openWorkspace(runId),
-    onAnswerWait: (runId, waitKey, payload) => ctl.answerWait(runId, waitKey, payload as Record<string, any>),
-    // The Edit form offers the email options only with a usable account.
     emailStatus: ctl.state.emailStatus,
-    ...(host.openMyEmail ? { onOpenMyEmail: () => host.openMyEmail?.() } : {}),
+    editOpen: false,
+    onEditOpenChange: (open, section) => {
+      if (open) onEdit(id, section);
+    },
+    renderText: renderAutomationText,
   };
 }
+
+/**
+ * The flow's name for a person (the header card's Flow chip): the listed workflow whose
+ * `bundle@version:flow` is the target's `workflow_id`, else the same bundle and flow; undefined when
+ * the list does not have it (no Flow chip then; the id stays under Details).
+ */
+export function workflowNameOf(workflowId: string | null | undefined, workflows: ReadonlyArray<{ name?: string; bundleId?: string; bundleVersion?: string; flowId: string }>): string | undefined {
+  const id = String(workflowId || "").trim();
+  const at = id.indexOf("@");
+  const colon = id.lastIndexOf(":");
+  if (at <= 0 || colon <= at) return undefined;
+  const bundle = id.slice(0, at);
+  const version = id.slice(at + 1, colon);
+  const flow = id.slice(colon + 1);
+  const exact = workflows.find((w) => w.bundleId === bundle && w.bundleVersion === version && w.flowId === flow);
+  return (exact ?? workflows.find((w) => w.bundleId === bundle && w.flowId === flow))?.name || undefined;
+}
+
+/** What a run was given (the task footer's Context), read through this app's proxy. */
+const RUN_CONTEXT: RunContextReader = {
+  input_data: (runId) => gatewayRequest(gatewayApiPath(`runs/${encodeURIComponent(runId)}/input_data`)),
+  run: (runId) => gatewayRequest(gatewayApiPath(`runs/${encodeURIComponent(runId)}`)),
+};
+
+/**
+ * Starts a discussion of run #index and opens it as this app's conversation, in place. `requestId`:
+ * the same for a retry of the same request, so the gateway answers it once.
+ */
+export function discussRun(ctl: AutomationsController, host: AutomationHost, id: string, index: number, prompt: string, requestId?: string): Promise<DiscussResponse> {
+  return ctl.discuss(id, index, prompt, requestId).then((r) => {
+    host.openConversation(r.session_id, r.run_id, discussionNotice(index, r));
+    return r;
+  });
+}
+
+/**
+ * The runs as the shared chat thread (panel-chat `AutomationChat`), wired to this app; null when
+ * nothing is open. "Talk about its latest run" (`onTalk`) and the earlier pages are the page's own.
+ */
+export function automationChatProps(ctl: AutomationsController): Omit<AutomationChatProps, "onTalk" | "onLoadEarlier"> & { canLoadEarlier: boolean } | null {
+  const d = ctl.state.detail;
+  if (!d) return null;
+  const id = d.automationId;
+  return {
+    summary: d.summary,
+    occurrences: d.occurrences,
+    fetchGateway: proxyGatewayFetch,
+    readRunContext: RUN_CONTEXT,
+    onAnswerWait: (runId, waitKey, payload) => ctl.answerWait(runId, waitKey, payload as Record<string, any>),
+    onSeen: (cursor) => ctl.seen(id, cursor),
+    canLoadEarlier: Boolean(d.nextCursor),
+  };
+}
+
+const chatRest = ({ canLoadEarlier: _more, ...rest }: NonNullable<ReturnType<typeof automationChatProps>>) => rest;
 
 /** Re-list the folder whenever a run starts, moves or finishes (its files change then). */
 export function folderRefreshKey(s: { occurrence_count: number; last_occurrence?: { index: number; status: string; finished_at?: string }; current_occurrence?: { index: number; status: string } | null }): string {
@@ -323,84 +378,280 @@ export function folderTitle(automationId: string, runId: string, occurrences: Ar
   return row ? `Run #${row.index} folder` : "Run folder";
 }
 
-/** The folder pane under a disclosure header; `own` = the automation's folder (its path is
- * already in the panel's Workspace fact), otherwise one run's. Collapsed = header only. */
-export function AutomationFolderSection(props: {
-  panels: DetailPanelsState;
-  onToggle(): void;
-  title: string;
-  own: boolean;
-  children: React.ReactNode;
+const runLine = (row: Pick<OccurrenceRow, "index">) => `Run #${row.index}`;
+
+/**
+ * This app's actions on one run, in its task's footer (`AutomationChat` `renderRunActions`):
+ * Discuss this run, its folder, the run as a conversation, its ledger. Hook-free.
+ */
+export function AutomationRunActions(props: {
+  row: OccurrenceRow;
+  /** The automation allows a discussion now (the kit's `discuss` control). */
+  discussEnabled: boolean;
+  onDiscuss(index: number): void;
+  /** Shows the run's folder; absent = no folder button (the gateway serves no folder for it, or the pane cannot be shown). */
+  onBrowse?(runId: string): void;
+  onOpenRun(runId: string): void;
+  onOpenLedger(row: OccurrenceRow): void;
 }): React.ReactElement {
-  const open = props.panels.folder;
-  const ids = detailPanelIds("folder");
+  const { row } = props;
+  const finished = occurrenceViews([row])[0]?.canDiscuss === true;
+  const discussWhy = !props.discussEnabled ? "Not available now." : !finished ? "Available once this run finishes." : "";
   return (
-    <div
-      className="code-auto-folder-section"
-      data-open={open ? "true" : "false"}
-      data-folder={props.own ? "automation" : "run"}
+    <>
+      <button
+        type="button"
+        className="pc-auto-foot__action"
+        data-action="discuss"
+        disabled={Boolean(discussWhy)}
+        title={discussWhy ? `${discussWhy}\n${CONTROL_HINTS.discuss}` : CONTROL_HINTS.discuss}
+        aria-label={`${DISCUSS_LABEL} · ${runLine(row)}`}
+        onClick={() => props.onDiscuss(row.index)}
+      >
+        {DISCUSS_LABEL}
+      </button>
+      {row.workspace_url && props.onBrowse ? (
+        <button type="button" className="pc-auto-foot__action" data-action="open-workspace" title="Browse this run's folder" aria-label={`Files · ${runLine(row)}`} onClick={() => props.onBrowse?.(row.run_id)}>
+          Files
+        </button>
+      ) : null}
+      <button type="button" className="pc-auto-foot__action" data-action="open-run" title="Open this run as a conversation" aria-label={`Open run · ${runLine(row)}`} onClick={() => props.onOpenRun(row.run_id)}>
+        Open run
+      </button>
+      <button type="button" className="pc-auto-foot__action" data-action="open-ledger-json" title="The run's ledger as JSON, in a new tab" aria-label={`Ledger · ${runLine(row)}`} onClick={() => props.onOpenLedger(row)}>
+        Ledger
+      </button>
+    </>
+  );
+}
+
+/**
+ * "Discuss this run": the first message of a new conversation forked at run #index (the kit's
+ * modal). It starts once the person writes it; a refusal stays in the dialog with the words.
+ */
+export function DiscussRunDialog(props: { index: number | null; busy: boolean; onClose(): void; onStart(index: number, prompt: string, requestId: string): Promise<unknown> }): React.ReactElement | null {
+  const [prompt, setPrompt] = useState("");
+  const [error, setError] = useState<ApiError | null>(null);
+  const [starting, setStarting] = useState(false);
+  // One request id per request (run and words): a retry after a refusal or a lost answer reuses it.
+  const request = useRef({ key: "", id: "" });
+  useEffect(() => {
+    setPrompt("");
+    setError(null);
+  }, [props.index]);
+  const index = props.index;
+  if (index === null) return null;
+  const start = () => {
+    const text = prompt.trim();
+    if (!text || starting) return;
+    const key = `${index}:${text}`;
+    if (request.current.key !== key) request.current = { key, id: newId() };
+    setStarting(true);
+    setError(null);
+    props.onStart(index, text, request.current.id).then(
+      () => {
+        request.current = { key: "", id: "" };
+        props.onClose();
+      },
+      (e) => setError(toApiError(e)),
+    ).finally(() => setStarting(false));
+  };
+  const why = error ? apiErrorText(error) : null;
+  return (
+    <AfModal
+      open
+      onClose={props.onClose}
+      size="narrow"
+      className="code-discuss-dialog"
+      title={`${DISCUSS_LABEL} · Run #${index}`}
+      footer={
+        <>
+          <button type="button" className="code-subtle-button" data-action="discuss-cancel" onClick={props.onClose}>
+            Cancel
+          </button>
+          <button type="button" className="code-primary-button" data-action="discuss-submit" disabled={!prompt.trim() || starting || props.busy} onClick={start}>
+            {starting ? "Starting…" : "Start discussion"}
+          </button>
+        </>
+      }
     >
-      <div className="code-detail-head">
-        <DetailDisclosure panel="folder" label={props.title} open={open} onToggle={props.onToggle} />
-      </div>
-      {/* The kit browser inside is the named region ("Automation folder"); this wrapper is not. */}
-      <div className="code-detail-region" id={ids.region} hidden={!open}>
-        {props.children}
-      </div>
+      <p className="code-field-help">
+        Starts a new conversation from run #{index} with the automation's whole history (runs 1–{index}). It works in its own folder; the automation's files can be read but not changed (by the file tools; shell commands are not sandboxed), and nothing is written back into the automation.
+      </p>
+      <textarea
+        className="code-discuss-dialog__prompt"
+        aria-label="Your message"
+        placeholder="Ask about this result…"
+        rows={4}
+        data-af-autofocus=""
+        value={prompt}
+        onChange={(e) => setPrompt(e.target.value)}
+        onKeyDown={(e) => {
+          if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+            e.preventDefault();
+            start();
+          }
+        }}
+      />
+      {why ? (
+        <p className="code-inline-error" role="alert" data-code={error?.code}>
+          <strong>{why.title}</strong> {why.detail}
+        </p>
+      ) : null}
+    </AfModal>
+  );
+}
+
+/**
+ * This app's facts under the header card: the failed last Email result, the automation's folder
+ * (its short name, open and copy; never the full path on screen) and its Workspaces line (with the
+ * icon that opens the Workspace panel). Nothing when there is none.
+ */
+export function AutomationFacts(props: {
+  summary: AutomationSummary;
+  nowMs: number;
+  /** The automation's "Workspaces: <summary>" line (R13.2). */
+  workspaces?: React.ReactNode;
+  onEditWorkspaces?(): void;
+  onOpenFolder(): void;
+  /** Copies the folder's full path; resolves true when it reached the clipboard. */
+  onCopyPath(path: string): Promise<boolean>;
+}): React.ReactElement | null {
+  const s = props.summary;
+  const path = s.workspace_root || "";
+  const [copied, setCopied] = useState<{ path: string; ok: boolean } | null>(null);
+  useEffect(() => setCopied(null), [s.automation_id]);
+  const notification = failedNotification(s);
+  if (!path && !props.workspaces && !notification) return null;
+  return (
+    <div className="code-auto-facts" data-automation-id={s.automation_id}>
+      <LastNotificationLine summary={s} nowMs={props.nowMs} className="code-auto-facts__notif" />
+      {path ? (
+        <div className="code-auto-facts__row" data-field="workspace">
+          <span className="code-auto-facts__label">Workspace</span>
+          <span className="code-auto-facts__folder">{workspaceLabel(path)}</span>
+          <button type="button" className="code-icon-button" data-action="open-folder" aria-label="Open folder" title="Open folder" onClick={props.onOpenFolder}>
+            <Icon name="folder" size={15} />
+          </button>
+          <button
+            type="button"
+            className="code-icon-button"
+            data-action="copy-path"
+            aria-label="Copy path"
+            title="Copy path"
+            onClick={() =>
+              void props.onCopyPath(path).then(
+                (ok) => setCopied({ path, ok }),
+                () => setCopied({ path, ok: false }),
+              )
+            }
+          >
+            <Icon name="copy" size={15} />
+          </button>
+          {copied?.path === path ? (
+            <span className={`code-auto-facts__result is-${copied.ok ? "ok" : "error"}`} role={copied.ok ? "status" : "alert"} data-field="copy-result">
+              {copied.ok ? "Path copied." : "The browser refused the clipboard."}
+            </span>
+          ) : null}
+        </div>
+      ) : null}
+      {props.workspaces ? (
+        <div className="code-auto-facts__row" data-section="workspaces">
+          {props.workspaces}
+          {props.onEditWorkspaces ? (
+            <button type="button" className="code-icon-button" data-action="edit-workspaces" aria-label="Change workspaces" title="Change workspaces" onClick={props.onEditWorkspaces}>
+              <Icon name="edit" size={15} />
+            </button>
+          ) : null}
+        </div>
+      ) : null}
     </div>
   );
 }
 
-/** The main area for the selected automation: the kit panel + its folder. */
+/**
+ * "Talk about its latest run" with a Retry that is the same request: the run the message was written
+ * for and one request id per message, reused by every attempt until one goes (then forgotten).
+ */
+export function talkAttempts(newRequestId: () => string = newId) {
+  const open = new Map<string, { index: number; requestId: string }>();
+  return {
+    /** The attempt for these words: the first one's run and id. */
+    attempt(key: string, index: number): { index: number; requestId: string } {
+      const first = open.get(key) ?? { index, requestId: newRequestId() };
+      open.set(key, first);
+      return first;
+    },
+    done(key: string): void {
+      open.delete(key);
+    },
+  };
+}
+
+/**
+ * The main area for the selected automation: panel-chat's `AutomationView`, the same automation page
+ * as AbstractObserver's and AbstractAssistant's (the kit's header card and this app's facts, then the
+ * runs as the page's one scroll surface, which always keep most of the height: the kit makes the
+ * header one row with Controls when it would leave them less). This app adds Back, its notes, its
+ * facts line, the per-run actions, the Discuss dialog and the folder dialog.
+ */
 export function AutomationMain(props: {
-  prepareTarget?(target: AutomationTarget): Promise<AutomationTarget>;
-  workflowPickerOptions?: AutomationWorkflowPickerOptions;
   ctl: AutomationsController;
-  host: Omit<AutomationHost, "openWorkspace">;
+  host: AutomationHost;
   voiceCapability?: Record<string, any>;
   voicePreferences?: VoicePreferences;
-  availableTools?: string[];
   enabled: boolean;
   onClose(): void;
-  /** The header's Edit: opens the Workflow panel on this automation. */
-  onEdit(automationId: string): void;
+  /** The header's Edit and its chips (with the chip's section): open the settings panel on this automation. */
+  onEdit(automationId: string, section?: AutomationEditSection): void;
   /** Opens the rail's Workspace panel bound to this automation (its workspaces; a change saves a revision). */
   onEditWorkspaces?(automationId: string): void;
+  /** The flow's name for a person (the header's Flow chip); absent = no Flow chip. */
+  workflowName?: string;
+  /** Earlier failed runs shown (the account's choice, shared with the conversation); hidden by default. */
+  showErrors?: boolean;
+  onShowErrorsChange?(show: boolean): void;
   nowMs?: number;
 }): React.ReactElement {
-  const st = props.ctl.state;
+  const ctl = props.ctl;
+  const st = ctl.state;
   const d = st.detail;
-  // The folder pane shows the automation's folder, or the run the panel's
-  // "Browse" asked for; it resets when another automation opens.
-  const [folder, setFolder] = useState({ automationId: "", runId: "" });
   const automationId = d?.automationId ?? "";
+  const nowMs = props.nowMs ?? Date.now();
+  // The folder dialog: the automation's own folder ("") or one run's; closed = null.
+  const [folder, setFolder] = useState<{ automationId: string; runId: string } | null>(null);
+  const folderRun = folder && folder.automationId === automationId && automationId ? folder.runId || automationId : "";
+  const [discussAt, setDiscussAt] = useState<{ automationId: string; index: number } | null>(null);
+  const [earlier, setEarlier] = useState(false);
   const [voiceError, setVoiceError] = useState("");
+  const talks = useRef(talkAttempts());
   const voice = useWorkspaceVoice({
     scope: automationId,
     runId: props.enabled ? automationId : "",
     sessionId: automationId,
     capability: props.voiceCapability || {},
     preferences: props.voicePreferences || {},
-    // Replies are read aloud here; nothing records (the automation panel has no composer to dictate
-    // into: a recording would be transcribed and thrown away).
+    // Replies are read aloud here; nothing records (the composer only starts a discussion: no
+    // microphone is offered there).
     onError: setVoiceError,
   });
   useEffect(() => setVoiceError(""), [automationId]);
-  const folderRun = folder.automationId === automationId && folder.runId ? folder.runId : automationId;
-  const p = automationPanelProps(props.ctl, {
-    ...props.host,
-    openWorkspace: (runId) => setFolder({ automationId, runId }),
-  });
-  // The detail's own lists (occurrences, folder) collapse like the sidebar panels.
-  const [panels, togglePanel] = useDetailPanels();
-  const bodyRef = useRef<HTMLDivElement>(null);
-  const timelineSlot = useTimelineSlot(bodyRef, Boolean(d && d.occurrences.length));
-  return (
-    <main className="code-conversation code-automation-main" id="code-conversation" tabIndex={-1} aria-label="Automation">
-      <div className="code-auto-main-head">
-        <button className="code-subtle-button" onClick={props.onClose}>
-          <Icon name="chat" size={14} /> <span>Back to the conversation</span>
-        </button>
+  const header = automationHeaderProps(ctl, props.onEdit);
+  const chatProps = automationChatProps(ctl);
+  const messageProps: AutomationChatProps["messageProps"] = {
+    ...(voice.tts_supported ? { onSpeakToggle: (message) => void voice.toggle_tts(String(message.id || message.content), message.content) } : {}),
+    getSpeakState: (message) => (voice.tts_playback.key === String(message.id || message.content) ? voice.tts_playback.status : "idle"),
+  };
+  const discussEnabled = d ? automationControls(d.summary, d.occurrences, st.busy).discuss.enabled : false;
+  const openFolder = (runId: string) => setFolder({ automationId, runId });
+  const back = (
+    <button className="code-subtle-button code-auto-back" onClick={props.onClose} aria-label="Back to the conversation" title="Back to the conversation">
+      <Icon name="chevronRight" size={14} className="code-auto-back__icon" /> <span>Back to the conversation</span>
+    </button>
+  );
+  const notes =
+    voice.tts_playback.status !== "idle" || st.notice || voiceError ? (
+      <>
         {voice.tts_playback.status !== "idle" ? (
           <button type="button" className="code-subtle-button" onClick={voice.stop_tts}>Stop spoken reply</button>
         ) : null}
@@ -409,72 +660,101 @@ export function AutomationMain(props: {
             {st.notice}
           </p>
         ) : null}
-      </div>
-      {!d ? (
-        st.error ? (
-          <ErrorLine error={st.error} />
-        ) : (
-          <LoadingStatus>Loading automation…</LoadingStatus>
-        )
+        {voiceError ? <p className="code-inline-error" role="alert">{voiceError}</p> : null}
+      </>
+    ) : null;
+  return (
+    <main
+      className="code-conversation code-automation-main"
+      id="code-conversation"
+      tabIndex={-1}
+      aria-label="Automation"
+      // A confirmation the card asks (Archive…) is always brought into view, also in the opened card.
+      onClickCapture={(e) => {
+        const main = e.currentTarget;
+        if (!(e.target as Element | null)?.closest?.('[data-action="archive"]')) return;
+        window.requestAnimationFrame(() => main.querySelector(".af-auto__confirm")?.scrollIntoView({ block: "nearest" }));
+      }}
+    >
+      {!d || !header || !chatProps ? (
+        <>
+          <div className="code-auto-main-head">
+            {back}
+            {notes}
+          </div>
+          {st.error ? <ErrorLine error={st.error} /> : <LoadingStatus>Loading automation…</LoadingStatus>}
+        </>
       ) : (
-        <div className="code-auto-main-body" ref={bodyRef} data-occurrences={panels.occurrences ? "open" : "closed"}>
-          {/* Ledger and artifact links open through this app's proxy (safe tab-open rule). */}
-          {voiceError ? <p className="code-inline-error" role="alert">{voiceError}</p> : null}
-          <AutomationHeaderBar
-            summary={d.summary}
-            occurrences={d.occurrences}
-            triggerSources={st.triggerSources}
-            busy={st.busy}
-            nowMs={props.nowMs}
-            onCommand={(type) => props.ctl.command(d.automationId, type as AutomationCommandType)}
-            onToggleActive={() => props.ctl.toggleActive(d.summary)}
-            onEdit={() => props.onEdit(d.automationId)}
-            workspaces={d.definition ? <AutomationWorkspacesLine request={codeWorkspaceRequest} connected={props.enabled} value={automationWorkspace(d.definition)} refreshKey={d.summary.revision ?? ""} /> : null}
-            onEditWorkspaces={props.onEditWorkspaces ? () => props.onEditWorkspaces?.(d.automationId) : undefined}
-            onOpenFolder={() => {
-              setFolder({ automationId, runId: "" });
-              if (!panels.folder) togglePanel("folder");
-              window.requestAnimationFrame(() => bodyRef.current?.querySelector(".code-auto-folder-section")?.scrollIntoView({ block: "nearest" }));
+        <>
+          <AutomationView
+            className="code-automation-view"
+            start={back}
+            notes={notes}
+            header={{ ...header, ...(props.workflowName ? { workflowName: props.workflowName } : {}), nowMs }}
+            facts={
+              <AutomationFacts
+                summary={d.summary}
+                nowMs={nowMs}
+                workspaces={d.definition ? <AutomationWorkspacesLine request={codeWorkspaceRequest} connected={props.enabled} value={automationWorkspace(d.definition)} refreshKey={d.summary.revision ?? ""} /> : null}
+                onEditWorkspaces={props.onEditWorkspaces ? () => props.onEditWorkspaces?.(d.automationId) : undefined}
+                onOpenFolder={() => openFolder("")}
+                onCopyPath={copy_text}
+              />
+            }
+            chat={{
+              ...chatRest(chatProps),
+              ...(chatProps.canLoadEarlier
+                ? {
+                    onLoadEarlier: () => {
+                      setEarlier(true);
+                      void ctl.loadMore().finally(() => setEarlier(false));
+                    },
+                    loadingEarlier: earlier,
+                  }
+                : {}),
+              // "Talk about its latest run": a Retry is the same request (the run it was written for, the first id).
+              onTalk: (text, index) => {
+                const key = `${d.automationId}\u0000${text}`;
+                const first = talks.current.attempt(key, index);
+                return discussRun(ctl, props.host, d.automationId, first.index, text, first.requestId).then((r) => {
+                  talks.current.done(key);
+                  return r;
+                });
+              },
+              nowMs,
+              messageProps,
+              showErrors: props.showErrors === true,
+              ...(props.onShowErrorsChange ? { onShowErrorsChange: props.onShowErrorsChange } : {}),
+              renderRunActions: (row) => (
+                <AutomationRunActions
+                  row={row}
+                  discussEnabled={discussEnabled}
+                  onDiscuss={(index) => setDiscussAt({ automationId: d.automationId, index })}
+                  {...(props.enabled ? { onBrowse: openFolder } : {})}
+                  onOpenRun={props.host.openRun}
+                  onOpenLedger={(r) => void openGatewayResource(proxyGatewayFetch, r.ledger_url, { name: `run-${r.run_id}-ledger.json` }).catch((e) => ctl.reportError(e))}
+                />
+              ),
             }}
-            onCopyPath={copy_text}
           />
-          {p ? <AutomationPanel key={d.automationId} {...p} {...automationRenderers} onOpenResource={(r) => openGatewayResource(proxyGatewayFetch, r.url, { name: r.name })} hideHeader prepareTarget={props.prepareTarget} workflowPickerOptions={props.workflowPickerOptions} availableTools={props.availableTools} renderTurn={(turn) => renderAutomationTurn(turn, {
-            ...(voice.tts_supported ? { onSpeakToggle: (message) => {
-              void voice.toggle_tts(String(message.id || message.content), message.content);
-            } } : {}),
-            getSpeakState: (message) => voice.tts_playback.key === String(message.id || message.content)
-              ? voice.tts_playback.status : "idle",
-          })} /> : null}
-          {timelineSlot
-            ? createPortal(
-                <DetailDisclosure
-                  panel="occurrences"
-                  label="Occurrences"
-                  count={d.summary.occurrence_count}
-                  open={panels.occurrences}
-                  onToggle={() => togglePanel("occurrences")}
-                />,
-                timelineSlot,
-              )
-            : null}
-          {props.enabled ? (
-            <AutomationFolderSection
-              panels={panels}
-              onToggle={() => togglePanel("folder")}
-              title={folderTitle(d.automationId, folderRun, d.occurrences)}
-              own={folderRun === d.automationId}
-            >
+          {props.enabled && folderRun ? (
+            <AfModal open size="wide" className="code-auto-folder-dialog" title={folderTitle(d.automationId, folderRun, d.occurrences)} onClose={() => setFolder(null)}>
               <WorkspaceBrowser
                 className="code-auto-folder"
                 fetchGateway={proxyGatewayFetch}
                 runId={folderRun}
                 title={folderTitle(d.automationId, folderRun, d.occurrences)}
                 refreshKey={folderRefreshKey(d.summary)}
-                onClose={folderRun !== d.automationId ? () => setFolder({ automationId, runId: "" }) : undefined}
               />
-            </AutomationFolderSection>
+            </AfModal>
           ) : null}
-        </div>
+          <DiscussRunDialog
+            index={discussAt?.automationId === d.automationId ? discussAt.index : null}
+            busy={st.busy}
+            onClose={() => setDiscussAt(null)}
+            onStart={(index, prompt, requestId) => discussRun(ctl, props.host, d.automationId, index, prompt, requestId)}
+          />
+        </>
       )}
     </main>
   );
