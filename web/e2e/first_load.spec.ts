@@ -87,12 +87,29 @@ test.afterAll(async () => {
   }
 });
 
-type Asked = { path: string; at: number; answered: number };
+type Asked = { path: string; at: number; answered: number; lastEventId?: string };
+// The waits on the person open at the stream's head (`GET me/waits`): one question in conversation 2.
+const OPEN_WAITS = [{ run_id: "run-2", session_id: "sess-2", wait_key: "user:run-2:ask", step_id: "ask", kind: "question", wait_kind: "ask_user", record_key: "rk-2", prompt_ref: "/api/gateway/runs/run-2", since: new Date().toISOString() }];
+const WAITS = "me/waits";
+const HEAD = "me/events?limit=0";
 type MockOptions = {
-  /** How `me/events?limit=0` answers: the head it says (default: the last event), or a refusal status. */
-  head?: number | { status: number };
+  /**
+   * Which gateway: "waits" (default: the release after 0.29.0, `me/waits` answers), "head" (0.29.0:
+   * no `me/waits`, `me/events?limit=0` answers the head), "old" (before 0.29.0: no `me/waits`,
+   * `limit=0` refused with 422), or `me/waits` failing with a status.
+   */
+  start?: "waits" | "head" | "old" | { status: number };
+  /** The head it says (default: the last event). */
+  head?: number;
+  /** How long each start read takes (default 10 ms: cheap on the gateway). */
+  startDelay?: number;
+  /** How long the conversation and automation lists take (default DELAY_MS). */
+  listDelay?: number;
   /** The runs whose read marks the gateway has (default: every listed run). */
   readRuns?: string[];
+  /** path -> the status it fails with; paths never answered. */
+  fail?: Map<string, number>;
+  hold?: Set<string>;
 };
 async function mockGateway(page: Page, options: MockOptions = {}): Promise<{ asked: Asked[]; maxLabelsAtOnce: (before?: number) => number }> {
   const asked: Asked[] = [];
@@ -106,17 +123,23 @@ async function mockGateway(page: Page, options: MockOptions = {}): Promise<{ ask
     if (!url.pathname.startsWith("/api/gateway/")) return route.continue();
     const path = `${url.pathname.slice("/api/gateway/".length)}${url.search}`;
     const p = url.pathname.slice("/api/gateway/".length);
-    const entry: Asked = { path, at: Date.now(), answered: 0 };
+    const entry: Asked = { path, at: Date.now(), answered: 0, lastEventId: route.request().headers()["last-event-id"] };
     asked.push(entry);
-    if (p === "me/events/stream") return; // held open, never answered (the live tail)
+    if (p === "me/events/stream" || options.hold?.has(path)) return; // held open, never answered (the live tail)
     const label = /^runs\/[^/]+\/input_data$/.test(p);
     if (label) labelPeaks.push([Date.now(), ++labels]);
     // The head read is cheap on the gateway (no events): it answers at once.
-    const headRead = p === "me/events" && url.searchParams.get("limit") === "0";
-    await new Promise((r) => setTimeout(r, headRead ? 10 : DELAY_MS));
+    const start = options.start ?? "waits";
+    const headRead = path === WAITS || path === HEAD;
+    const list = (p === "runs" && url.searchParams.get("root_only") === "true") || p === "automations";
+    await new Promise((r) => setTimeout(r, headRead ? options.startDelay ?? 10 : list ? options.listDelay ?? DELAY_MS : DELAY_MS));
     let status = 200;
     let body: unknown;
-    if (path in STATIC) body = STATIC[path];
+    const failing = options.fail?.get(path);
+    if (failing) {
+      status = failing;
+      body = { detail: `fixture ${failing}` };
+    } else if (path in STATIC) body = STATIC[path];
     else if (p === "runs" && url.searchParams.get("root_only") === "true")
       body = { items: RUNS, count: RUNS.length, has_more: false, archived_sessions: 1, session_totals: Object.fromEntries(RUNS.map((r) => [r.session_id, { turns: 1, runs: 1 }])) };
     else if (label) body = { input_data: { prompt: `Conversation ${p.split("/")[1]}` } };
@@ -124,11 +147,13 @@ async function mockGateway(page: Page, options: MockOptions = {}): Promise<{ ask
       const limit = Number(url.searchParams.get("limit") || 50);
       const start = Number(url.searchParams.get("cursor") || 0);
       body = { items: AUTOMATIONS.slice(start, start + limit), next_cursor: start + limit < AUTOMATIONS.length ? String(start + limit) : null, paused_automations_count: 0, failed_automations_count: 0, archived_automations_count: 0, archived_automations: 0 };
-    } else if (headRead) {
-      if (typeof options.head === "object") {
-        status = options.head.status;
-        body = { detail: [{ loc: ["query", "limit"], msg: "Input should be greater than or equal to 1", type: "greater_than_equal" }] };
-      } else body = { stream: "me", events: [], next_after: Number(url.searchParams.get("after") || 0), head: options.head ?? EVENTS.length, more: false };
+    } else if (path === WAITS) {
+      if (start === "waits") body = { head: options.head ?? EVENTS.length, waits: OPEN_WAITS };
+      else if (typeof start === "object") [status, body] = [start.status, { detail: `fixture ${start.status}` }];
+      else [status, body] = [404, { detail: "Not Found" }];
+    } else if (path === HEAD) {
+      if (start === "old") [status, body] = [422, { detail: [{ loc: ["query", "limit"], msg: "Input should be greater than or equal to 1", type: "greater_than_equal" }] }];
+      else body = { stream: "me", events: [], next_after: 0, head: options.head ?? EVENTS.length, more: false };
     } else if (p === "me/events") {
       const after = Number(url.searchParams.get("after") || 0);
       const limit = Number(url.searchParams.get("limit") || 100);
@@ -171,18 +196,30 @@ test("the first load asks what it draws first; the rest waits for the workspace;
   await expect(page.locator(".code-sessions .code-session-item")).toHaveCount(5);
   await expect(page.locator(".code-automation-item")).toHaveCount(123);
   await expect(gate(page)).toBeHidden();
-  // The event stream's catch-up (2,500 events: three pages) ends and the live tail opens.
+  // The live tail opens.
   await expect.poll(() => gateway.asked.some((a) => a.path.startsWith("me/events/stream"))).toBe(true);
   await page.waitForTimeout(1_500);
   const asked = gateway.asked;
   const count = (match: (path: string) => boolean) => asked.filter((a) => match(a.path)).length;
-  // The stream's head is asked before the lists (it says which events the lists already hold).
+  // Where the stream stands, and the waits open there, are asked before the lists (it says which
+  // events the lists already hold).
   const at = (match: (path: string) => boolean) => asked.findIndex((a) => match(a.path));
-  expect(at((p) => p === "me/events?limit=0")).toBeGreaterThanOrEqual(0);
-  expect(at((p) => p === "me/events?limit=0")).toBeLessThan(at((p) => p.startsWith("runs?root_only=true")));
-  expect(at((p) => p === "me/events?limit=0")).toBeLessThan(at((p) => p.startsWith("automations")));
+  expect(at((p) => p === WAITS)).toBeGreaterThanOrEqual(0);
+  expect(at((p) => p === WAITS)).toBeLessThan(at((p) => p.startsWith("runs?root_only=true")));
+  expect(at((p) => p === WAITS)).toBeLessThan(at((p) => p.startsWith("automations")));
+  // A gateway with me/waits is not asked the head.
+  expect(count((p) => p === HEAD)).toBe(0);
+  // No history replayed: the live tail starts after the head, no catch-up page.
+  expect(count((p) => p.startsWith("me/events?after"))).toBe(0);
+  expect(asked.filter((a) => a.path.startsWith("me/events/stream")).map((a) => a.lastEventId)).toEqual([String(EVENTS.length)]);
+  // The open wait shows: the Automations badge counts it with the new results of the list, and its
+  // conversation is marked as needing the person.
+  // The new results: the sum of what the cards show (one source for both).
+  const unseen = AUTOMATIONS.reduce((n, a) => n + Math.max(0, Number(a.attention?.unseen_count || 0)), 0);
+  await expect(page.locator('[data-field="attention-total"]')).toHaveAttribute("title", unseen ? `1 waiting for you · ${unseen} new` : "1 waiting for you");
+  await expect(page.locator(".code-sessions .code-session-item", { hasText: "run-2" }).locator(".af-session-card")).toHaveAttribute("data-attention", "true");
   // The automations: one page of 200, read once (not again when the event stream starts following:
-  // its catch-up ended on the head read before the lists).
+  // it starts on the head read before the lists).
   expect(asked.filter((a) => a.path.startsWith("automations")).map((a) => a.path)).toEqual(["automations?limit=200"]);
   // A gateway that serves `session_totals` counts the archived conversations without Notes': no second listing.
   expect(count((p) => p.includes("archived_only=true"))).toBe(0);
@@ -221,12 +258,20 @@ test("an unread conversation gets its dot once its read marks are in, and only i
   expect([...new Set(await page.evaluate(() => (window as any).__dots as string[]))].every((text) => text.includes("run-3"))).toBe(true);
 });
 
-for (const [name, head, again] of [
-  ["an event recorded during the load (the catch-up goes past the head read before the lists): the lists are read once more", EVENTS.length - 7, 1],
-  ["a gateway that refuses `limit=0`: the lists are read once more when the stream follows, as before", { status: 422 }, 1],
+for (const [name, options, again] of [
+  ["0.29.0 (no me/waits; the head only): the history is replayed from 0; the lists are not read again", { start: "head" }, 0],
+  ["0.29.0, an event recorded during the load (the catch-up goes past the head read before the lists): the lists are read once more", { start: "head", head: EVENTS.length - 7 }, 1],
+  ["before 0.29.0 (no me/waits, `limit=0` refused): the history is replayed; the lists are read once more when the stream follows", { start: "old" }, 1],
+  ["me/waits failing (503: not an older gateway): no head read, the history is replayed, the lists are read once more", { start: { status: 503 } }, 1],
+  // The two start reads of a 0.29.0 gateway (me/waits 404, then the head) land after lists that answer faster: the lists hold
+  // everything up to the head; read once.
+  ["0.29.0, lists faster than the two start reads: the lists are read once", { start: "head", startDelay: 60, listDelay: 20 }, 0],
+  ["the new gateway, lists faster than me/waits: the lists are read once", { start: "waits", startDelay: 60, listDelay: 20 }, 0],
+  // me/waits never answers: the stream starts anyway when the workspace is ready, as 0.17.1 did (replay, lists read once more).
+  ["me/waits never answering: the stream still starts (a replay), and the lists are read once more", { start: "waits", hold: new Set(["me/waits"]) }, 1],
 ] as const) {
   test(name, async ({ page }) => {
-    const gateway = await mockGateway(page, { head });
+    const gateway = await mockGateway(page, options as MockOptions);
     await page.goto(origin);
     await expect(page.locator(".code-automation-item")).toHaveCount(123);
     await expect.poll(() => gateway.asked.some((a) => a.path.startsWith("me/events/stream"))).toBe(true);
@@ -237,8 +282,43 @@ for (const [name, head, again] of [
     // Once, not on every later look.
     await page.waitForTimeout(1_000);
     expect(count((p) => p.startsWith("automations"))).toBe(1 + again);
+    // The history is replayed only from a gateway that does not answer the open waits.
+    const opts = options as MockOptions;
+    const held = Boolean(opts.hold?.has("me/waits"));
+    expect(count((p) => p.startsWith("me/events?after=0")) > 0, "history replayed").toBe(opts.start !== "waits" || held);
+    // The head is asked only of a gateway without me/waits.
+    expect(count((p) => p === HEAD), "head read").toBe(opts.start === "head" || opts.start === "old" ? 1 : 0);
+    // On every gateway the badge's new results are the sum of what the cards show (the replayed history
+    // holds 1,250 automation results here: never counted); the open waits only where me/waits answered.
+    const unseen = AUTOMATIONS.reduce((n, a) => n + Math.max(0, Number(a.attention?.unseen_count || 0)), 0);
+    const waiting = opts.start === "waits" && !held ? "1 waiting for you" : "";
+    await expect(page.locator('[data-field="attention-total"]')).toHaveAttribute("title", [waiting, unseen ? `${unseen} new` : ""].filter(Boolean).join(" · "));
   });
 }
+
+test("CI 2026-12-12: capabilities that fail: the Automations section says so with Retry, never a ring for ever; Retry lists them", async ({ page }) => {
+  const fail = new Map([["discovery/capabilities", 502], ["automations?limit=200", 502]]);
+  await mockGateway(page, { fail });
+  await page.goto(origin);
+  await expect(gate(page)).toBeHidden();
+  const section = page.locator(".code-automations");
+  await expect(section.locator('[data-unavailable="unknown"]')).toContainText("Could not read the gateway's capabilities");
+  await expect(section.getByText("Loading automations…")).toHaveCount(0);
+  fail.clear();
+  await section.getByRole("button", { name: "Retry", exact: true }).click();
+  await expect(page.locator(".code-automation-item")).toHaveCount(123);
+  await expect(section.locator("[data-unavailable]")).toHaveCount(0);
+});
+
+test("CI 2026-12-12: capabilities that never answer: after Continue anyway the automations are listed (the list answers), no ring for ever", async ({ page }) => {
+  test.setTimeout(90_000);
+  await mockGateway(page, { hold: new Set(["discovery/capabilities"]) });
+  await page.goto(origin);
+  await gate(page).getByRole("button", { name: "Continue anyway" }).click({ timeout: 30_000 });
+  await expect(gate(page)).toBeHidden();
+  await expect(page.locator(".code-automation-item")).toHaveCount(123);
+  await expect(page.locator(".code-automations").getByText("Loading automations…")).toHaveCount(0);
+});
 
 /** The colours as the eye gets them: each layer composited over the sidebar (canvas); luminance and contrast. */
 async function headerLook(page: Page) {

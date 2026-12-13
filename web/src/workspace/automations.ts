@@ -103,6 +103,30 @@ export function automationsAvailability(contracts: Record<string, any> | undefin
   };
 }
 
+/** Why the section cannot say whether this gateway has automations: its capabilities read did not answer (Continue anyway). */
+export const CAPABILITIES_NOT_ANSWERED = "Could not read the gateway's capabilities: The gateway has not answered yet.";
+
+/**
+ * Whether the Automations section lists automations, from the gateway's capabilities read:
+ * "checking" while it is being read; "available" / "unavailable" once it answered (the latter with
+ * the gateway's reason); "unknown" when it failed, or has not answered and the workspace went on
+ * without it (Continue anyway): the list is then read anyway and shown if it answers, and the
+ * section says why it cannot tell, with Retry (it used to spin "Loading automations…" for ever, or
+ * say the gateway lacks the API when the read had only failed).
+ */
+export type AutomationsAccess =
+  | { kind: "checking" }
+  | { kind: "available" }
+  | { kind: "unavailable"; reason: string }
+  | { kind: "unknown"; reason: string };
+
+export function automationsAccess(options: { contracts: Record<string, any> | undefined; capabilitiesLoading: boolean; capabilitiesError: string; listed: boolean }): AutomationsAccess {
+  if (options.capabilitiesError) return { kind: "unknown", reason: options.capabilitiesError };
+  if (options.capabilitiesLoading) return options.listed ? { kind: "unknown", reason: CAPABILITIES_NOT_ANSWERED } : { kind: "checking" };
+  const served = automationsAvailability(options.contracts);
+  return served.available ? { kind: "available" } : { kind: "unavailable", reason: served.reason };
+}
+
 /**
  * The create target for the toolbar's choice: the gateway default agent as
  * `{flow_id: "@default", interface}` (resolved by the gateway), else the
@@ -155,6 +179,17 @@ export function automationSections(items: AutomationSummary[]): { main: Automati
   const section = (s: AutomationSummary): unknown => (s as AutomationSummary & { section?: unknown }).section;
   if (!rows.some((s) => typeof section(s) === "string")) return { main: rows, paused: [] };
   return { main: rows.filter((s) => section(s) !== "paused"), paused: rows.filter((s) => section(s) === "paused") };
+}
+
+/**
+ * The new results the automation list holds: the sum of the count each card shows (its
+ * `attention.unseen_count`, as the kit card draws it), over the rows the section draws (active and
+ * paused). The Automations badge counts this on every gateway, so the badge and the cards never
+ * disagree. It is the gateway's own count, over the whole history (the event stream keeps only 90
+ * days or 10,000 events).
+ */
+export function automationNewResults(items: AutomationSummary[]): number {
+  return visibleAutomations(items).reduce((n, s) => n + Math.max(0, Number(s.attention?.unseen_count) || 0), 0);
 }
 
 /** `paused_automations_count` of a `GET /automations` page (ADR 0048): the gateway's count of paused automations; null when not served. */

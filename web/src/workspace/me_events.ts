@@ -13,7 +13,7 @@
  * stops and the badge keeps the automation list's sum.
  */
 import { gatewayApiPath } from "@abstractframework/ui-kit";
-import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 
 import { SseParser } from "../lib/sse_parser";
 
@@ -24,19 +24,23 @@ export type UserEvent = {
   data?: Record<string, any> | null;
 };
 
-/** Raised minus seen, folded in stream order. */
+/**
+ * What the stream says that the lists do not carry, folded in stream order: the waits on the person
+ * still open (a question or an approval, on any run), and when the automation list must be read
+ * again. The automations' new results are not folded: the list carries each one's unseen count, and
+ * the Automations badge sums those (automationNewResults), on every gateway.
+ */
 export type AttentionFold = {
   cursor: number;
   /** "run\u0000wait_key\u0000step_id" → session id (the same node asking again is a new wait). */
   waits: Record<string, string>;
-  raised: Record<string, number[]>;
-  seen: Record<string, number>;
+  /** Waits already seen (record keys, step keys): an earlier raise replayed after its seen stays closed. */
   resolved: string[];
   /** Bumped by every automation-shaped event: the list is read again. */
   automationEpoch: number;
 };
 
-export const emptyFold = (): AttentionFold => ({ cursor: 0, waits: {}, raised: {}, seen: {}, resolved: [], automationEpoch: 0 });
+export const emptyFold = (): AttentionFold => ({ cursor: 0, waits: {}, resolved: [], automationEpoch: 0 });
 
 const str = (d: Record<string, any>, k: string): string => (typeof d[k] === "string" && d[k] ? d[k] : "");
 const num = (d: Record<string, any>, k: string): number => (typeof d[k] === "number" ? d[k] : 0);
@@ -49,8 +53,6 @@ export function foldEvent(f: AttentionFold, ev: UserEvent): AttentionFold {
   const out: AttentionFold = {
     cursor: Math.max(f.cursor, seq),
     waits: { ...f.waits },
-    raised: { ...f.raised },
-    seen: { ...f.seen },
     resolved: f.resolved,
     automationEpoch: f.automationEpoch,
   };
@@ -65,10 +67,7 @@ export function foldEvent(f: AttentionFold, ev: UserEvent): AttentionFold {
         if (step && f.resolved.includes(`step:${waitId(run, key, step)}`)) break;
         out.waits[waitId(run, key, step)] = str(d, "session_id");
       } else if (str(d, "automation_id") && num(d, "seq") > 0) {
-        const aid = str(d, "automation_id");
-        const q = num(d, "seq");
-        const list = out.raised[aid] || [];
-        if (q > (out.seen[aid] || 0) && !list.includes(q)) out.raised[aid] = [...list, q];
+        // A new result of an automation: its card's count changes (the list is read again).
         out.automationEpoch += 1;
       }
       break;
@@ -86,13 +85,8 @@ export function foldEvent(f: AttentionFold, ev: UserEvent): AttentionFold {
         for (const k of Object.keys(out.waits))
           if (k.startsWith(prefix) && (!step || k === prefix || k === prefix + step)) delete out.waits[k];
       }
-      const aid = str(d, "automation_id");
-      if (aid) {
-        const s = Math.max(out.seen[aid] || 0, num(d, "seq"));
-        out.seen[aid] = s;
-        out.raised[aid] = (out.raised[aid] || []).filter((q) => q > s);
-        out.automationEpoch += 1;
-      }
+      // An automation's results seen: its card's count changes (the list is read again).
+      if (str(d, "automation_id")) out.automationEpoch += 1;
       break;
     }
     case "run.started":
@@ -114,8 +108,6 @@ export function foldEvent(f: AttentionFold, ev: UserEvent): AttentionFold {
 }
 
 export const needsYou = (f: AttentionFold): number => Object.keys(f.waits).length;
-export const newResults = (f: AttentionFold): number =>
-  Object.entries(f.raised).reduce((n, [aid, seqs]) => n + seqs.filter((q) => q > (f.seen[aid] || 0)).length, 0);
 
 export type FollowState = "connecting" | "following" | "unsupported" | "stopped";
 
@@ -173,11 +165,21 @@ export class MeEventsFollower {
     if (!this.opts.live()) this.abort?.abort();
   }
 
-  start(): void {
+  /**
+   * `seed` (seededFold): the state at the stream's head, from the gateway; the follower starts there
+   * and reads no catch-up page first (the live tail resumes after the head). Used only by a follower
+   * that has folded nothing yet; without it the history is caught up from where the fold stands.
+   */
+  start(seed?: AttentionFold | null): void {
     if (this.state !== "stopped") return;
+    const seeded = Boolean(seed) && this.fold.cursor === 0;
+    if (seeded) {
+      this.fold = seed!;
+      this.emit();
+    }
     this.set("connecting");
     this.generation += 1;
-    void this.loop(this.generation);
+    void this.loop(this.generation, seeded);
   }
 
   stop(): void {
@@ -256,12 +258,14 @@ export class MeEventsFollower {
     }
   }
 
-  private async loop(generation: number): Promise<void> {
+  private async loop(generation: number, seeded = false): Promise<void> {
     let backoff = 1000;
     const max = this.opts.maxBackoffMs ?? 30_000;
+    let caughtUp = seeded;
     while (this.state !== "stopped" && generation === this.generation) {
       try {
-        await this.catchUp();
+        if (!caughtUp) await this.catchUp();
+        caughtUp = false;
         this.set("following");
         backoff = 1000;
         if (this.opts.live()) await this.tail();
@@ -280,64 +284,129 @@ export class MeEventsFollower {
 }
 
 /**
- * The stream's position when the page starts reading its lists (`GET me/events?limit=0`: the `head`
- * sequence, no events). Read BEFORE the conversation and automation lists, so every event at or
- * below it is already in their answers: when the stream starts following (its catch-up runs once
- * the workspace is ready), the lists are read again only if it went past that head. "unsupported":
- * a gateway that refuses `limit=0` (a validation error, 400 or 422); "failed": no usable answer.
- * Both read the lists again once at follow start, as before this read existed.
+ * Where the person's stream stands when the page starts reading its lists, and the waits on the
+ * person open there. Asked BEFORE the conversation and automation lists (not awaited by them), so
+ * that every event at or below `head` is in their answers (see listStaleAtFollow for the window).
+ *
+ * - "waits": `GET me/waits` answers `{head, waits}` (the gateway release after 0.29.0). The waits are
+ *   all the replay of the history was for here: the follower starts from `head` with them
+ *   (seededFold), no catch-up page.
+ * - "head": no `me/waits` (404/405), and `GET me/events?limit=0` answers the head (0.29.0): the
+ *   history is replayed from 0 as before; the head says whether the lists are read again.
+ * - "replay": neither (before 0.29.0 `limit=0` is a validation error), or no usable answer (a
+ *   network failure, a 5xx: not taken for an older gateway): the history is replayed from 0 and the
+ *   lists are read again once it follows.
+ * The follower does not wait for it: it starts when the workspace is ready, from this answer if it is
+ * in by then, else as "replay" (useMeEvents).
  */
-export type EventsHead =
-  | { state: "reading" }
-  | { state: "known"; head: number }
-  | { state: "unsupported" }
-  | { state: "failed" };
+export type OpenWait = { run_id: string; session_id?: string | null; wait_key: string; step_id?: string | null };
+export type EventsStart =
+  | { mode: "reading" }
+  | { mode: "waits"; head: number; waits: OpenWait[] }
+  | { mode: "head"; head: number }
+  | { mode: "replay" };
 
-export async function readEventsHead(fetcher: FetchLike = (input, init) => fetch(input, { ...init, credentials: "same-origin" })): Promise<EventsHead> {
-  try {
-    const r = await fetcher(gatewayApiPath("me/events?limit=0"), { headers: { Accept: "application/json" } });
-    if (r.status === 400 || r.status === 422) return { state: "unsupported" };
-    if (!r.ok) return { state: "failed" };
-    const page = await r.json();
-    const head = Number(page?.head);
-    return Number.isSafeInteger(head) && head >= 0 ? { state: "known", head } : { state: "failed" };
-  } catch {
-    return { state: "failed" };
+export const WAITS_PATH = "me/waits";
+export const HEAD_PATH = "me/events?limit=0";
+
+/** One answer: its status and body; null when none came (a network failure). */
+export type Answer = { status: number; body: unknown } | null;
+
+const headOf = (body: unknown): number | null => {
+  const head = Number((body as { head?: unknown } | null)?.head);
+  return Number.isSafeInteger(head) && head >= 0 ? head : null;
+};
+
+/**
+ * What the two answers say (the version-dependent choice, in one place). `head` is the answer of
+ * `me/events?limit=0`, asked only when `me/waits` is not found (undefined until then):
+ * the result is "ask-head" while it is needed and not asked yet.
+ */
+export function eventsStart(waits: Answer, head: Answer | undefined): EventsStart | "ask-head" {
+  if (waits && waits.status >= 200 && waits.status < 300) {
+    const at = headOf(waits.body);
+    const list = (waits.body as { waits?: unknown } | null)?.waits;
+    if (at === null || !Array.isArray(list)) return { mode: "replay" };
+    const valid = list.filter((w): w is OpenWait => Boolean(w) && typeof (w as OpenWait).run_id === "string" && Boolean((w as OpenWait).run_id) && typeof (w as OpenWait).wait_key === "string" && Boolean((w as OpenWait).wait_key));
+    return { mode: "waits", head: at, waits: valid };
   }
+  // Only a gateway without the route is older; a failure of it is not.
+  if (!waits || (waits.status !== 404 && waits.status !== 405)) return { mode: "replay" };
+  if (head === undefined) return "ask-head";
+  const at = head && head.status >= 200 && head.status < 300 ? headOf(head.body) : null;
+  return at === null ? { mode: "replay" } : { mode: "head", head: at };
+}
+
+export async function readEventsStart(fetcher: FetchLike = (input, init) => fetch(input, { ...init, credentials: "same-origin" })): Promise<EventsStart> {
+  const ask = async (path: string): Promise<Answer> => {
+    try {
+      const r = await fetcher(gatewayApiPath(path), { headers: { Accept: "application/json" } });
+      return { status: r.status, body: r.ok ? await r.json() : null };
+    } catch {
+      return null;
+    }
+  };
+  const waits = await ask(WAITS_PATH);
+  const first = eventsStart(waits, undefined);
+  if (first !== "ask-head") return first;
+  return eventsStart(waits, await ask(HEAD_PATH)) as EventsStart;
 }
 
 /**
- * Whether the lists are read again when the stream starts following, its catch-up ending on
- * `cursor`: only when it went past the head read before the lists (an event the lists may not
- * hold); always when that head is not known.
+ * The state the follower starts from: the open waits at `head` folded as their `attention.raised`
+ * events would be (foldEvent goes on from there with every event after `head`); null = replay the
+ * history from an empty fold.
  */
-export function listsStaleAtFollow(head: EventsHead, cursor: number): boolean {
-  return head.state === "known" ? cursor > head.head : true;
+export function seededFold(start: EventsStart): AttentionFold | null {
+  if (start.mode !== "waits") return null;
+  const fold = emptyFold();
+  for (const w of start.waits) fold.waits[waitId(w.run_id, w.wait_key, w.step_id || "")] = w.session_id || "";
+  fold.cursor = start.head;
+  return fold;
 }
 
-/** `readEventsHead` once per sign-in (a new identity, or connected again), before the lists. */
-export function useEventsHead(identity: string, enabled: boolean): EventsHead {
-  const [value, setValue] = useState<{ key: string; head: EventsHead }>({ key: "", head: { state: "reading" } });
+/**
+ * Whether the lists are read again when the stream starts following (`start`: the answer the
+ * follower started from; `cursor`: where it stands then): once when the stream has moved past the
+ * head, or the head is not known; otherwise not.
+ *
+ * The window this leaves: the head is asked before the lists but not awaited by them, so the gateway
+ * may compute a list just before the head; an event recorded between the two is counted in the head
+ * and missing from that list until the next event reads the lists again (as in 0.17.1).
+ */
+export function listStaleAtFollow(start: EventsStart, cursor: number): boolean {
+  if (start.mode === "reading" || start.mode === "replay") return true;
+  return cursor > start.head;
+}
+
+/** `readEventsStart` once per sign-in (a new identity, or connected again), before the lists. */
+export function useEventsStart(identity: string, enabled: boolean): EventsStart {
+  const [value, setValue] = useState<{ key: string; start: EventsStart }>({ key: "", start: { mode: "reading" } });
   const key = enabled && identity ? identity : "";
   useEffect(() => {
     // Signed out: forgotten, so signing in again (the same account too) reads it again.
     if (!key) {
-      setValue((v) => (v.key ? { key: "", head: { state: "reading" } } : v));
+      setValue((v) => (v.key ? { key: "", start: { mode: "reading" } } : v));
       return;
     }
     let alive = true;
-    void readEventsHead().then((head) => {
-      if (alive) setValue({ key, head });
+    void readEventsStart().then((start) => {
+      if (alive) setValue({ key, start });
     });
     return () => {
       alive = false;
     };
   }, [key]);
-  return key && value.key === key ? value.head : { state: "reading" };
+  return key && value.key === key ? value.start : { mode: "reading" };
 }
 
-/** One follower per signed-in identity; the tail runs only while the tab is visible. */
-export function useMeEvents(identity: string, enabled: boolean): { fold: AttentionFold; state: FollowState } {
+/**
+ * One follower per signed-in identity; the tail runs only while the tab is visible. It starts when
+ * `enabled` (the workspace is ready), never waiting for `start` (useEventsStart): from its state when
+ * it is in by then, else as a replay of the history; an answer that lands later is not used.
+ * `startedFrom`: the answer it started from ("replay" when there was none).
+ */
+export function useMeEvents(identity: string, enabled: boolean, start: EventsStart = { mode: "replay" }): { fold: AttentionFold; state: FollowState; startedFrom: EventsStart } {
   const visible = () => typeof document === "undefined" || document.visibilityState !== "hidden";
   const follower = useMemo(() => new MeEventsFollower({ live: visible }), [identity]);
   const snapshot = useSyncExternalStore(
@@ -346,9 +415,14 @@ export function useMeEvents(identity: string, enabled: boolean): { fold: Attenti
   );
   const [state, setState] = useState<FollowState>(follower.state);
   useEffect(() => follower.subscribe(() => setState(follower.state)), [follower]);
+  const startRef = useRef(start);
+  startRef.current = start;
+  const [startedFrom, setStartedFrom] = useState<EventsStart>({ mode: "replay" });
   useEffect(() => {
     if (!identity || !enabled) return;
-    follower.start();
+    const from: EventsStart = startRef.current.mode === "reading" ? { mode: "replay" } : startRef.current;
+    setStartedFrom(from);
+    follower.start(seededFold(from));
     const on = () => follower.nudge();
     document.addEventListener("visibilitychange", on);
     return () => {
@@ -356,5 +430,5 @@ export function useMeEvents(identity: string, enabled: boolean): { fold: Attenti
       follower.stop();
     };
   }, [follower, identity, enabled]);
-  return { fold: snapshot, state };
+  return { fold: snapshot, state, startedFrom };
 }

@@ -15,6 +15,9 @@ import {
   visibleAutomations,
   archivedAutomationCount,
   automationCountsExcludeNotes,
+  automationsAccess,
+  automationNewResults,
+  CAPABILITIES_NOT_ANSWERED,
   AUTOMATIONS_LIST_LIMIT,
   waitAnswerPayload,
   waitResumeCommand,
@@ -433,6 +436,39 @@ describe("the sidebar section", () => {
     );
     expect(html).toContain('data-unavailable="true"');
     expect(html).toContain("does not advertise the Automations API");
+  });
+
+  it("the badge's new results are the sum of the counts the cards show (active and paused; archived not drawn)", () => {
+    const rows = list().map((s, i) => ({ ...s, attention: { ...s.attention, unseen_count: i + 1 } }));
+    rows[1] = { ...rows[1], status: "paused" as const };
+    rows[2] = { ...rows[2], status: "archived" as const };
+    const drawn = visibleAutomations(rows);
+    expect(automationNewResults(rows)).toBe(drawn.reduce((n, s) => n + s.attention.unseen_count, 0));
+    expect(automationNewResults(rows)).toBe(rows.reduce((n, s, i) => n + (i === 2 ? 0 : i + 1), 0));
+  });
+
+  it("CI 2026-12-12: capabilities failed or never answered (Continue anyway): the reason and Retry, never a spinner for ever; the list if it answers", () => {
+    const contracts = { common: { automations: { available: true } } };
+    expect(automationsAccess({ contracts: {}, capabilitiesLoading: true, capabilitiesError: "", listed: false })).toEqual({ kind: "checking" });
+    expect(automationsAccess({ contracts: {}, capabilitiesLoading: true, capabilitiesError: "", listed: true })).toEqual({ kind: "unknown", reason: CAPABILITIES_NOT_ANSWERED });
+    expect(automationsAccess({ contracts: {}, capabilitiesLoading: false, capabilitiesError: "Could not read the gateway's capabilities: HTTP 502", listed: true })).toEqual({ kind: "unknown", reason: "Could not read the gateway's capabilities: HTTP 502" });
+    expect(automationsAccess({ contracts, capabilitiesLoading: false, capabilitiesError: "", listed: true })).toEqual({ kind: "available" });
+    expect(automationsAccess({ contracts: {}, capabilitiesLoading: false, capabilitiesError: "", listed: true }).kind).toBe("unavailable");
+    let retried = 0;
+    const unknown = { available: false, reason: CAPABILITIES_NOT_ANSWERED };
+    const waiting = renderToStaticMarkup(<AutomationsSection {...base} available={unknown} discovering={false} onRetryAccess={() => (retried += 1)} state={{ ...state([]), loaded: false, loading: false }} />);
+    expect(waiting).toContain("capabilities: The gateway has not answered yet.");
+    expect(waiting).toContain('data-unavailable="unknown"');
+    expect(waiting).toContain(">Retry</button>");
+    expect(waiting).not.toContain("Loading automations");
+    // The list read anyway, still in flight: the reason, Retry and its ring.
+    const reading = renderToStaticMarkup(<AutomationsSection {...base} available={unknown} onRetryAccess={() => undefined} state={{ ...state([]), loaded: false, loading: true }} />);
+    expect(reading).toContain("Loading automations");
+    expect(reading).toContain(">Retry</button>");
+    // The list answered: shown (the host then says it is available).
+    const listed = renderToStaticMarkup(<AutomationsSection {...base} available={{ available: true, reason: "" }} state={state(list())} />);
+    expect(listed).toContain("code-automation-item");
+    expect(listed).not.toContain("data-unavailable");
   });
 });
 

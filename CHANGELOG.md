@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- No download of the event history on a gateway that has `me/waits` (the gateway release after
+  0.29.0): at load the app asks it for the questions and approvals still waiting on you, and follows
+  the event stream from there. Before, every load read the whole retained history (up to ten
+  requests of 1,000 events) to work them out. With an older gateway the history is read as before.
+- The "N new" figure of the Automations header is the sum of the counts the automation cards show,
+  as the gateway reports them, on every gateway: the header and the cards no longer disagree. On an
+  account with a long history it can be larger than before: the history the app used to count from
+  keeps only 90 days or 10,000 events.
+- When the gateway's capabilities cannot be read (the read fails, or never answers and you chose
+  Continue anyway), the Automations section says so, with **Retry**, instead of "Loading
+  automations…" for good; the automations are still listed if the gateway answers their list.
+
 ## [web 0.17.1] - 2026-12-12
 
 - The sidebar's cards appear sooner. Over plain HTTP the browser opens six connections to the

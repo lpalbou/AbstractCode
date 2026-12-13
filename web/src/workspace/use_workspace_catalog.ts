@@ -341,6 +341,27 @@ export function useWorkspaceCatalog(identity: string, onAuthError: () => void, b
     setState((s) => ({ ...s, sessionsLoading: true }));
     await listConversations(listGen, abort.signal);
   }, [identity, listConversations]);
+  /**
+   * `GET discovery/capabilities`, shown as soon as it lands (the capabilities wait for nothing else),
+   * for the load `gen`; a newer load wins. Its answer clears an earlier "Capabilities: ..." error (one
+   * that did not answer before Continue anyway). Rejects with the read's failure, after showing it.
+   */
+  const readCapabilities = useCallback((gen: number, signal?: AbortSignal) => {
+    const show = (fields: ReturnType<typeof capabilityFields>) => {
+      if (generation.current !== gen) return;
+      setState((s) => ({ ...s, ...fields, errors: fields.capabilitiesError ? s.errors : s.errors.filter((e) => !e.startsWith("Capabilities: ")) }));
+    };
+    return gatewayRequest(gatewayApiPath("discovery/capabilities"), { signal }).then(
+      (value) => {
+        show(capabilityFields(value));
+        return value;
+      },
+      (reason) => {
+        if (!signal?.aborted) show(capabilityFields(undefined, formatError(reason)));
+        throw reason;
+      },
+    );
+  }, []);
   const refresh = useCallback(async () => {
     const gen = ++generation.current;
     const listGen = ++listGeneration.current;
@@ -367,19 +388,7 @@ export function useWorkspaceCatalog(identity: string, onAuthError: () => void, b
     // model default, capabilities): a turn sent before those would go without the person's tool
     // choices.
     const listed = listConversations(listGen, abort.signal);
-    const show = (fields: ReturnType<typeof capabilityFields>) => {
-      if (generation.current === gen) setState((s) => ({ ...s, ...fields }));
-    };
-    const capabilities = request("discovery/capabilities").then(
-      (value) => {
-        show(capabilityFields(value));
-        return value;
-      },
-      (reason) => {
-        show(capabilityFields(undefined, formatError(reason)));
-        throw reason;
-      },
-    );
+    const capabilities = readCapabilities(gen, abort.signal);
     // In START_PATHS order (a retry reads them by index). The answers are applied once all seven have
     // settled (answered or failed): they arrive within about half a second of each other, and a
     // refresh keeps the previous answers in use until then. "Continue anyway" applies them before
@@ -411,7 +420,7 @@ export function useWorkspaceCatalog(identity: string, onAuthError: () => void, b
       ),
     );
     await listed;
-  }, [identity, onAuthError, listConversations]);
+  }, [identity, onAuthError, listConversations, readCapabilities]);
   /**
    * The start set's answers, on screen. A part whose read fails in a later read for want of an
    * answer (no answer, 5xx) keeps the answer on screen, as the capabilities do: a passing 502 must
@@ -592,13 +601,20 @@ export function useWorkspaceCatalog(identity: string, onAuthError: () => void, b
     titles.current.stored(sessionId, turn, stored.title, listGeneration.current);
     show();
   }, [onAuthError, loadConversations]); // eslint-disable-line react-hooks/exhaustive-deps
+  /** The Automations section's Retry when the capabilities failed or did not answer: that read again. */
+  const refreshCapabilities = useCallback(async () => {
+    if (!identity) return;
+    await readCapabilities(generation.current, pending.current?.signal).catch((reason: any) => {
+      if (reason?.status === 401) onAuthError();
+    });
+  }, [identity, onAuthError, readCapabilities]);
   /** Continue anyway: apply the start set now; a read not answered yet counts as a failed one. */
   const settleNow = useCallback(() => {
     if (!identity || !lastResults.current || forced.current) return;
     forced.current = true;
     land(lastResults.current);
   }, [identity, land]);
-  return { ...state, refresh, retryStartSet, settleNow, refreshSessions: loadConversations, loadMore, forgetSession, renameSession };
+  return { ...state, refresh, retryStartSet, refreshCapabilities, settleNow, refreshSessions: loadConversations, loadMore, forgetSession, renameSession };
 }
 
 /**
@@ -607,7 +623,7 @@ export function useWorkspaceCatalog(identity: string, onAuthError: () => void, b
  * which the catalog's startup list, asked before, already shows: the cursor that catch-up ends on is
  * the baseline, and only a move past it reads the list again (CODE-WEB-LOAD-PROFILE 2026-11-10, §3.3:
  * reading it again for the catch-up cost one more runs listing, archived listing and session-reads
- * read on every load). `staleAtFollow` (me_events.ts listsStaleAtFollow): the catch-up went past the
+ * read on every load). `staleAtFollow` (me_events.ts listStaleAtFollow): the catch-up went past the
  * stream's head read before the lists, or that head is not known; the list is then read once more at
  * follow start, so an event recorded during the load is never left unshown until the next one.
  */
