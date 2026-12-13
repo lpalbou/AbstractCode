@@ -1,6 +1,6 @@
 # AbstractCode Web
 
-Browser version 0.17.1 draws the sidebar's cards sooner (the reads a page needs go first, the automations are read in one request) and gives the Conversations and Automations headers their band back. Version 0.17.0 waits until it is ready before it lets you write: right after an update or a sign-in, a window with a spinning ring says what is being read from the gateway, and a message can no longer be refused with "Choose a workflow first." (see [Working in the interface](#working-in-the-interface)). Version 0.16.6 shows the sidebar's new-conversation row as its title alone, one line high. Version 0.16.5 signs you back in on its own when, under the gateway, AbstractCode's sign-in has ended while the page was open (see [When the app's sign-in ends](deployment-web.md#when-the-apps-sign-in-ends)). Version 0.16.4 lets you rename a conversation from its card (a gateway that stores names; see [Renaming a conversation](#renaming-a-conversation)). Version 0.16.3 asks you to sign in again in the Automations list when your gateway sign-in has ended. Version 0.16.2 shows a picture attached to a message as a thumbnail; clicking it opens the picture at its actual size. Version 0.16.1 keeps turns addressed only to entities silent for the agent, including after you reopen the conversation. Confirmed question-resolution badges show the recorded notice; clicking one opens its notice details. Private entries reveal no title.
+Browser version 0.17.2 no longer downloads the event history at load on AbstractGateway 0.30.0 and later, and its Automations header counts what the cards show. Version 0.17.1 draws the sidebar's cards sooner (the reads a page needs go first, the automations are read in one request) and gives the Conversations and Automations headers their band back. Version 0.17.0 waits until it is ready before it lets you write: right after an update or a sign-in, a window with a spinning ring says what is being read from the gateway, and a message can no longer be refused with "Choose a workflow first." (see [Working in the interface](#working-in-the-interface)). Version 0.16.6 shows the sidebar's new-conversation row as its title alone, one line high. Version 0.16.5 signs you back in on its own when, under the gateway, AbstractCode's sign-in has ended while the page was open (see [When the app's sign-in ends](deployment-web.md#when-the-apps-sign-in-ends)). Version 0.16.4 lets you rename a conversation from its card (a gateway that stores names; see [Renaming a conversation](#renaming-a-conversation)). Version 0.16.3 asks you to sign in again in the Automations list when your gateway sign-in has ended. Version 0.16.2 shows a picture attached to a message as a thumbnail; clicking it opens the picture at its actual size. Version 0.16.1 keeps turns addressed only to entities silent for the agent, including after you reopen the conversation. Confirmed question-resolution badges show the recorded notice; clicking one opens its notice details. Private entries reveal no title.
 AbstractCode Web is a gateway-authenticated workspace for coding agents and registered workflows. The browser observes durable runs; it does not execute models, workflow nodes, or tools locally.
 
 Start with [getting started](getting-started.md). For hosting and authentication, see [web deployment](deployment-web.md).
@@ -165,6 +165,14 @@ and **Copy path** icons, and the buttons **Run now**, **Stop**, **Edit** and
 working, then its result or the gateway's reason for refusing. Below the header:
 the definition, runs as chat pairs, approvals and questions, and its folder. **Discuss** on a
 run opens the fork as a conversation here. See [Automations](automations.md).
+
+The number next to the **Automations** title counts the questions and approvals waiting on you
+and the new results: the new results are the sum of the counts the cards show, on every gateway. On a gateway that
+has `me/waits` (AbstractGateway 0.30.0 and later) the app reads the waiting questions and approvals from it
+at load and does not download the event history; with an older gateway it reads the history as
+before. When the gateway's capabilities cannot be read (the read fails, or never answers and you
+chose Continue anyway), the section says so with **Retry**, and still lists the automations if the
+gateway answers their list.
 
 ## Workspaces and authorization
 

@@ -100,7 +100,7 @@ import { CodeRightRail, type CodePanel, type RailPanel, type SettingsRailPanel }
 import { AutomationBinding, AutomationDefinitionForm, useAutomationSettings } from "./automation_settings_view";
 import { proxyGatewayFetch, openRunFolder } from "./session_files";
 import { copy_text } from "../lib/clipboard";
-import { automationTarget, automationsAvailability, myEmailConsoleUrl } from "./automations";
+import { automationNewResults, automationTarget, automationsAccess, myEmailConsoleUrl } from "./automations";
 import {
   AutomationMain,
   AutomationsSection,
@@ -108,7 +108,7 @@ import {
   useAutomations,
   type AutomationHost,
 } from "./automations_view";
-import { listsStaleAtFollow, needsYou, newResults, useEventsHead, useMeEvents } from "./me_events";
+import { listStaleAtFollow, needsYou, useEventsStart, useMeEvents } from "./me_events";
 import {
   readPreferences,
   writePreferences,
@@ -224,9 +224,10 @@ export function CodeWorkspace() {
   // inputs, and each of those waited a whole answer more (background_reads.ts).
   const [backgroundFor, setBackgroundFor] = useState("");
   const background = Boolean(identity) && backgroundFor === identity;
-  // The event stream's head, read before the lists (declared before the catalog, so it is asked
-  // first): when the stream follows, the lists are read again only if it went past it (me_events.ts).
-  const eventsHead = useEventsHead(identity, connection.connected);
+  // Where the event stream stands, and the waits open there, read before the lists (declared before
+  // the catalog, so it is asked first): the follower starts from it, and a list is read again when the
+  // stream follows only if it may miss an event (me_events.ts).
+  const eventsStart = useEventsStart(identity, connection.connected);
   const catalog = useWorkspaceCatalog(identity, onAuthError, background);
   // Rename (backlog 1343): which row is being renamed, and the refusal shown under it.
   const renaming = useConversationRename(identity, catalog.renameSession);
@@ -487,16 +488,16 @@ export function CodeWorkspace() {
   // The `Archived · N` footers of both lists: open or closed, remembered per viewer.
   const [archivedOpen, toggleArchivedOpen] = useArchivedOpen();
   // Automations: the sidebar section and, for the selected one, the main view.
-  const automationsAvailable = automationsAvailability(catalog.capabilities);
+  const automationsReach = automationsAccess({ contracts: catalog.capabilities, capabilitiesLoading: catalog.capabilitiesLoading, capabilitiesError: catalog.capabilitiesError, listed: Boolean(identity) && catalog.startSet.for === identity });
   // The person's event stream (backlog 1047): the badge and the list refresh follow it.
-  const meEvents = useMeEvents(identity, connection.connected && background);
+  const meEvents = useMeEvents(identity, connection.connected && background, eventsStart);
   const eventsFollowing = meEvents.state === "following";
   const refreshOnEvents = useCallback(() => { void catalog.refreshSessions(); void sessionReads.refresh(); }, [catalog.refreshSessions, sessionReads.refresh]);
-  const staleAtFollow = listsStaleAtFollow(eventsHead, meEvents.fold.cursor);
+  const staleAtFollow = listStaleAtFollow(meEvents.startedFrom, meEvents.fold.cursor);
   useRefreshOnEvents(identity, meEvents.fold.cursor, eventsFollowing, refreshOnEvents, staleAtFollow);
   const { ctl: automations, state: automationsState, nowMs: automationNowMs } = useAutomations(
     identity,
-    connection.connected && automationsAvailable.available,
+    connection.connected && (automationsReach.kind === "available" || automationsReach.kind === "unknown"),
     { following: eventsFollowing, epoch: meEvents.fold.automationEpoch, staleAtFollow },
   );
   // The automations' `Archived · N` footer lists the archived ones once opened (the gateway lists them only when asked).
@@ -2531,9 +2532,14 @@ export function CodeWorkspace() {
         <AutomationsSection
           nowMs={automationNowMs}
           state={automationsState}
-          attention={eventsFollowing ? { needsYou: needsYou(meEvents.fold), newResults: newResults(meEvents.fold) } : null}
-          available={automationsAvailable}
-          discovering={catalog.capabilitiesLoading}
+          attention={eventsFollowing ? { needsYou: needsYou(meEvents.fold), newResults: automationNewResults(automationsState.items) } : null}
+          available={
+            automationsReach.kind === "available" || (automationsReach.kind === "unknown" && automationsState.loaded && !automationsState.listError)
+              ? { available: true, reason: "" }
+              : { available: false, reason: automationsReach.kind === "checking" ? "" : automationsReach.reason }
+          }
+          discovering={automationsReach.kind === "checking"}
+          onRetryAccess={automationsReach.kind === "unknown" ? () => { void catalog.refreshCapabilities(); void automations.refresh(); } : undefined}
           createDisabled={schemaLoading || !!schemaError || !workflow}
           selectedId={automationView ? automationsState.selectedId : ""}
           onSelect={(id) => {

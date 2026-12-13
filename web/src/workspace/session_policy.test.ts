@@ -11,7 +11,8 @@ const settingsSource = readFileSync(new URL("./settings_panel.tsx", import.meta.
 describe("chat tool policy", () => {
   it("reads the capability the kit's way from GET discovery/capabilities", () => {
     expect(catalogSource).toContain("sessionToolPolicy: sessionToolPolicyCapability(value)");
-    expect(catalogSource).toContain('request("discovery/capabilities").then(');
+    // One read of it for the load and the Automations section's Retry (use_workspace_catalog.ts readCapabilities).
+    expect(catalogSource).toContain('gatewayRequest(gatewayApiPath("discovery/capabilities"), { signal }).then(');
     expect(sessionToolPolicyCapability({ capabilities: { session_tool_policy: { supported: true, version: 1 } } })?.supported).toBe(true);
     expect(sessionToolPolicyCapability({ capabilities: {} })).toBeNull();
   });

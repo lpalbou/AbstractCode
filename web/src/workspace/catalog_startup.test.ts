@@ -233,6 +233,28 @@ describe("the catalog shows each part as its answers land", () => {
   });
 });
 
+describe("the capabilities read again (the Automations section's Retry)", () => {
+  it("is the load's own read: its answer replaces the failure and clears the 'Capabilities:' error", async () => {
+    const view = mountCatalog();
+    await settle();
+    await release("discovery/capabilities", Object.assign(new Error("HTTP 502"), { status: 502 }), true);
+    for (const [path, body] of START_SET) await release(path, body);
+    expect(view.catalog.capabilitiesError).toBe("Could not read the gateway's capabilities: HTTP 502");
+    expect(view.catalog.errors).toContain("Capabilities: HTTP 502");
+    const before = net.log.filter((p) => p === "api/gateway/discovery/capabilities").length;
+    const retried = view.catalog.refreshCapabilities();
+    await settle();
+    expect(net.log.filter((p) => p === "api/gateway/discovery/capabilities").length).toBe(before + 1);
+    await release("discovery/capabilities", { capabilities: { contracts: { common: { automations: { available: true } } } } });
+    await retried;
+    await settle();
+    expect(view.catalog.capabilitiesError).toBe("");
+    expect(view.catalog.capabilitiesLoading).toBe(false);
+    expect(view.catalog.capabilities.common.automations.available).toBe(true);
+    expect(view.catalog.errors.some((e) => e.startsWith("Capabilities: "))).toBe(false);
+  });
+});
+
 describe("the events catch-up does not read the conversation list again", () => {
   it("one runs listing and one archived listing for the startup and its catch-up; a later event reads them once more", async () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });

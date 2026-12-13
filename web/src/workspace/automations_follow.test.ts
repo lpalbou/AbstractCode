@@ -98,6 +98,7 @@ g.document ??= { visibilityState: "visible", addEventListener() {}, removeEventL
 g.window ??= g;
 
 import { useAutomations } from "./automations_view";
+import { useMeEvents, type EventsStart } from "./me_events";
 
 afterEach(() => {
   vi.useRealTimers();
@@ -136,5 +137,63 @@ describe("the automation list when the event stream starts following", () => {
     expect(lists.count).toBe(2);
     await step({ epoch: 81 });
     expect(lists.count).toBe(3);
+  });
+});
+
+describe("the event stream does not wait for its start answer (review 2026-12-12: a me/waits that never answers)", () => {
+  it("starts when enabled as a replay when the answer is not in; an answer that lands later is not used", async () => {
+    const urls: string[] = [];
+    const realFetch = g.fetch;
+    g.fetch = async (url: string) => {
+      urls.push(String(url));
+      if (String(url).includes("/stream")) return new Response(new ReadableStream({ start: () => undefined }), { status: 200 });
+      return new Response(JSON.stringify({ events: [], next_after: 0, head: 0, more: false }), { status: 200 });
+    };
+    try {
+      const props: { start: EventsStart } = { start: { mode: "reading" } };
+      let out: ReturnType<typeof useMeEvents> | undefined;
+      hooks.mount(() => {
+        out = useMeEvents("me", true, props.start);
+      });
+      await new Promise((r) => setTimeout(r, 20));
+      hooks.render();
+      expect(urls[0]).toBe("api/gateway/me/events?after=0&limit=1000");
+      expect(out!.startedFrom).toEqual({ mode: "replay" });
+      expect(out!.state).toBe("following");
+      // The answer lands now: the running follower is left as it is.
+      props.start = { mode: "waits", head: 9000, waits: [{ run_id: "r1", session_id: "s1", wait_key: "k1", step_id: "st1" }] };
+      hooks.render();
+      await new Promise((r) => setTimeout(r, 20));
+      hooks.render();
+      expect(out!.startedFrom).toEqual({ mode: "replay" });
+      expect(out!.fold.cursor).toBe(0);
+      expect(urls.filter((u) => u.includes("after=0"))).toHaveLength(1);
+    } finally {
+      hooks.mount(() => undefined);
+      g.fetch = realFetch;
+    }
+  });
+
+  it("starts from the answer when it is in by then (no catch-up page)", async () => {
+    const urls: string[] = [];
+    const realFetch = g.fetch;
+    g.fetch = async (url: string) => {
+      urls.push(String(url));
+      return new Response(new ReadableStream({ start: () => undefined }), { status: 200 });
+    };
+    try {
+      let out: ReturnType<typeof useMeEvents> | undefined;
+      hooks.mount(() => {
+        out = useMeEvents("me", true, { mode: "waits", head: 9000, waits: [{ run_id: "r1", session_id: "s1", wait_key: "k1", step_id: "st1" }] });
+      });
+      await new Promise((r) => setTimeout(r, 20));
+      hooks.render();
+      expect(urls).toEqual(["api/gateway/me/events/stream?heartbeat_s=15"]);
+      expect(out!.startedFrom.mode).toBe("waits");
+      expect(out!.fold.cursor).toBe(9000);
+    } finally {
+      hooks.mount(() => undefined);
+      g.fetch = realFetch;
+    }
   });
 });

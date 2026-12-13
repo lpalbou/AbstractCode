@@ -88,9 +88,9 @@ export function useAutomations(
   // The epoch the stream's first catch-up ended on, when the list had already been read (or was being
   // read) by then: that catch-up replays the history up to now, which the list already shows, so only a
   // move past it reads the list again (reading it again re-read the list on every load, one more full
-  // computation on the gateway). Unless the catch-up went past the stream's head read before the lists
-  // (`staleAtFollow`, me_events.ts listsStaleAtFollow; or that head is unknown): an event recorded
-  // during the load, which the list may not hold, reads it once more (as useRefreshOnEvents does).
+  // computation on the gateway). Unless the list may miss an event (`staleAtFollow`, me_events.ts
+  // listStaleAtFollow: the stream went past its start position, or that position is not known): it is
+  // read once more (as useRefreshOnEvents does).
   const baseline = useRef<{ ctl: AutomationsController; epoch: number } | null>(null);
   useEffect(() => {
     if (!stream.following) baseline.current = null;
@@ -143,6 +143,11 @@ export function AutomationsSection(props: {
   state: AutomationsState;
   available: { available: boolean; reason: string };
   discovering?: boolean;
+  /**
+   * The capabilities read failed or did not answer (automationsAccess "unknown"): the reason is
+   * `available.reason`, said with Retry (it reads the capabilities and the list again).
+   */
+  onRetryAccess?(): void;
   createDisabled?: boolean;
   selectedId: string;
   onSelect(id: string): void;
@@ -197,12 +202,18 @@ export function AutomationsSection(props: {
       />
       <div className="code-auto-rows" id={ids.region} role="region" aria-labelledby={ids.toggle} hidden={!open}>
         {!props.discovering && !props.available.available ? (
-          <p className="code-history-empty" role="note" data-unavailable="true">
+          <p className="code-history-empty" role="note" data-unavailable={props.onRetryAccess ? "unknown" : "true"}>
             {props.available.reason}
+            {props.onRetryAccess ? (
+              <>
+                {" "}
+                <button type="button" onClick={props.onRetryAccess}>Retry</button>
+              </>
+            ) : null}
           </p>
         ) : null}
         <ErrorLine error={st.listError} />
-        {!st.loaded && (props.discovering || (props.available.available && st.loading)) ? <LoadingStatus>Loading automations…</LoadingStatus> : null}
+        {!st.loaded && (props.discovering || ((props.available.available || props.onRetryAccess) && st.loading)) ? <LoadingStatus>Loading automations…</LoadingStatus> : null}
         {props.available.available && st.loaded && !st.listError && !st.items.length ? (
           <p className="code-history-empty">No automations yet. + lets you choose a workflow and schedule.</p>
         ) : null}
