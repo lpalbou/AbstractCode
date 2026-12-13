@@ -168,7 +168,7 @@ run opens the fork as a conversation here. See [Automations](automations.md).
 
 The number next to the **Automations** title counts the questions and approvals waiting on you
 and the new results: the new results are the sum of the counts the cards show, on every gateway. On a gateway that
-has `me/waits` (the release after 0.29.0) the app reads the waiting questions and approvals from it
+has `me/waits` (AbstractGateway 0.30.0 and later) the app reads the waiting questions and approvals from it
 at load and does not download the event history; with an older gateway it reads the history as
 before. When the gateway's capabilities cannot be read (the read fails, or never answers and you
 chose Continue anyway), the section says so with **Retry**, and still lists the automations if the
