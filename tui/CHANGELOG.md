@@ -6,6 +6,16 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.17.0] - 2026-12-14
+
+### Added
+
+- **Home and End go to the beginning and to the end of the transcript**, as in
+  the other panes, when the composer is empty or the keyboard is outside it.
+  **End** follows the live tail again, as **Esc** does; at the beginning, older
+  turns load as they do at the top. In a draft, Home and End still move the
+  caret. Listed in `?` beside PgUp / PgDn.
+
 ## [0.16.0] - 2026-11-29
 
 ### Added

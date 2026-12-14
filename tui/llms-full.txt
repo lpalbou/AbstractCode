@@ -18,7 +18,9 @@ cockpit — it starts runs, streams their ledgers live, renders reasoning cycles
 tool calls, and answers as they happen, resolves tool-approval and ask-user waits,
 steers the agent mid-run, and keeps a durable session with server-side history.
 
-Status: **0.16.0**, pre-alpha. What's new in 0.16.0: on the computer that runs the
+Status: **0.17.0**, pre-alpha. What's new in 0.17.0: **Home** and **End** go to the
+beginning and to the end of the transcript when the composer is empty (in a draft
+they still move the caret). What's new in 0.16.0: on the computer that runs the
 gateway, `abstractcode` works with nothing to set up; `abstractcode login --account <name>`
 signs in with a password and `abstractcode logout` ends it; a saved sign-in is used only
 for its own gateway and wins over a token left in the shell; a picture in the
@@ -1682,6 +1684,7 @@ recovers it.
 | `Esc` | scrolled up | Jump back to the live tail — that press is consumed (it never arms cancel) |
 | `Esc Esc` | while running, at the tail | Cancel the run (within 900ms). Under entity focus it explains instead: entity turns are non-interruptible |
 | `PgUp` / `PgDn` | anywhere | Scroll the transcript (PgDn to the tail re-sticks) |
+| `Home` / `End` | empty composer, or the keyboard outside it | The beginning / the end of the transcript; `End` re-sticks to the live tail as `Esc` does, `Home` lets older turns load as at the top. In a draft they move the caret (line start / end; `Ctrl+Home` / `Ctrl+End`: the draft's ends) |
 | mouse wheel | transcript | Scroll (unsticks from the tail) |
 | `Ctrl+D` | anywhere | Toggle detail view (thinking + tool results vs answers only) |
 | `Alt+E` | anywhere | Cycle conversation focus: agent → entity visit 1 → … → agent. Cycle order is the order conversations were opened — it never changes with how the header paints chips. Option+E on macOS with "Option as Meta/Esc+"; `/focus <name\|agent>` needs no modifier setting. (`Ctrl+E` is move-to-line-end in the composer) |
@@ -2967,6 +2970,16 @@ All notable changes to this project are documented here. The format follows
 [SemVer](https://semver.org/).
 
 ## [Unreleased]
+
+## [0.17.0] - 2026-12-14
+
+### Added
+
+- **Home and End go to the beginning and to the end of the transcript**, as in
+  the other panes, when the composer is empty or the keyboard is outside it.
+  **End** follows the live tail again, as **Esc** does; at the beginning, older
+  turns load as they do at the top. In a draft, Home and End still move the
+  caret. Listed in `?` beside PgUp / PgDn.
 
 ## [0.16.0] - 2026-11-29
 

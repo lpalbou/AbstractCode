@@ -641,6 +641,10 @@ pub const HELP_EXTRA: &[(&str, &str)] = &[
         "scroll the transcript (PgDn to the tail re-sticks)",
     ),
     (
+        "Home / End",
+        "on an empty composer (or with the keyboard outside it): the beginning / the end of the transcript (End re-sticks to the live tail, as Esc does; in a draft they move the caret)",
+    ),
+    (
         "Ctrl+L",
         "force a full-screen repaint (/redraw) — recovers from a terminal clear (Cmd+K)",
     ),

@@ -560,6 +560,29 @@ pub fn root(cx: Scope, store: Store, ctx: UiCtx, actions: &abstracttui::app::Act
         }
     };
 
+    // Home / End: the transcript's beginning / its live tail, as in the
+    // other panes (operator 2026-11-28: every chat goes to its beginning
+    // or its latest). The composer's edit model owns Home/End (line ends)
+    // and Ctrl+Home/End (draft ends) and, focused, consumes them before
+    // any shortcut can — so they reach the transcript only where they
+    // move nothing a person typed: on an EMPTY composer (claimed at
+    // capture below; Esc's jump to the tail also waits for an empty
+    // draft) and with the keyboard outside the composer (the shortcuts
+    // below; a focused transcript answers Home/End itself). End re-sticks
+    // exactly as Esc does (`follow.set(true)`: the engine's pin takes the
+    // tail); Home lands on offset 0 through `page`, so the scroll-top
+    // auto-loader fetches older turns as it does for PageUp.
+    let jump = {
+        let page = page.clone();
+        move |to_end: bool| {
+            if to_end {
+                follow.set(true);
+            } else {
+                page(-(i32::MAX / 2));
+            }
+        }
+    };
+
     Element::new()
         .style(LayoutStyle::column())
         // INPUT RETURNS TO THE COMPOSER (operator ask 2026-08-16). The
@@ -687,6 +710,29 @@ pub fn root(cx: Scope, store: Store, ctx: UiCtx, actions: &abstracttui::app::Act
                     }
                     _ => {}
                 }
+            }
+        })
+        .on(abstracttui::ui::Phase::Capture, {
+            let composer = composer.clone();
+            let jump = jump.clone();
+            move |ectx: &mut abstracttui::ui::EventCtx, ev: &abstracttui::ui::UiEvent| {
+                let abstracttui::ui::UiEvent::Key(k) = ev else {
+                    return;
+                };
+                let to_end = match k.key {
+                    Key::Home => false,
+                    Key::End => true,
+                    _ => return,
+                };
+                // In a draft they move the caret, as always.
+                if k.mods != Mods::NONE
+                    || !composer.focused().get_untracked()
+                    || !composer.text().is_empty()
+                {
+                    return;
+                }
+                ectx.stop_propagation();
+                jump(to_end);
             }
         })
         .on(abstracttui::ui::Phase::Capture, {
@@ -848,6 +894,11 @@ pub fn root(cx: Scope, store: Store, ctx: UiCtx, actions: &abstracttui::app::Act
             move |_| page(-10)
         })
         .shortcut(KeyChord::plain(Key::PageDown), move |_| page(10))
+        .shortcut(KeyChord::plain(Key::Home), {
+            let jump = jump.clone();
+            move |_| jump(false)
+        })
+        .shortcut(KeyChord::plain(Key::End), move |_| jump(true))
         .child(dyn_view_scoped(LayoutStyle::column().grow(1.0), {
             let ctx = ctx.clone();
             let feed = feed.clone();
