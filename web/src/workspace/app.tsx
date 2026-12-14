@@ -3186,6 +3186,7 @@ export function CodeWorkspace() {
           }}
           onNewConversation={newConversation}
           signInAgain={appSignIn.signInRequired ? () => signInAgainNow() : undefined}
+          late={catalog.startWait}
         />
       ) : null}
     </div>

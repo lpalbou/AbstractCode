@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [web 0.18.2] - 2026-12-14
+
+- The window that waits for the gateway says what it is waiting for once the wait is long: "Not answered
+  yet: Tools, Capabilities." names the reads of the start set that have no answer, and "Asked 3 times."
+  says when those reads were started again. Before, a window that had waited 20 s could not say which
+  read was late, nor whether it had been asked again.
+
 ## [web 0.18.1] - 2026-12-14
 
 Takes AbstractUIC panel-chat 0.9.19 and ui-kit 0.9.34 (the floors are raised).
