@@ -6,51 +6,39 @@ import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { chatViewKey, preferencesKey, readShowErrors, useShowErrors, writeShowErrors } from "./preferences";
+import { chatViewKey, migrateShowErrors, preferencesKey, useAccountShowErrors } from "./preferences";
 import { boxTakenBy, draftAfterStart, keepMessage, keptNotice } from "./held_start";
 
-
-describe("the show-errors choice", () => {
+describe("the show-errors choice (panel-chat useStoredShowErrors, one key per account)", () => {
   let store: Map<string, string>;
   beforeEach(() => {
     store = new Map();
-    vi.stubGlobal("localStorage", { getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => void store.set(k, v) });
+    vi.stubGlobal("localStorage", { getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => void store.set(k, v), removeItem: (k: string) => void store.delete(k) });
   });
   afterEach(() => vi.unstubAllGlobals());
 
-  it("is hidden by default, per account, and never written while signed out", () => {
-    expect(readShowErrors("alice")).toBe(false);
-    writeShowErrors("alice", true);
-    expect(store.get(chatViewKey("alice"))).toBe('{"showErrors":true}');
-    expect(readShowErrors("alice")).toBe(true);
-    expect(readShowErrors("bob")).toBe(false);
-    writeShowErrors("", true);
-    expect(readShowErrors("")).toBe(false);
-    expect([...store.keys()]).toEqual([chatViewKey("alice")]);
-  });
+  const Probe = (p: { identity: string }) => <i>{String(useAccountShowErrors(p.identity).showErrors)}</i>;
 
-  it("is a view choice, kept apart from the run preferences (which also describe an automation)", () => {
-    expect(chatViewKey("alice")).not.toBe(preferencesKey("alice"));
-    writeShowErrors("alice", true);
-    expect(store.has(preferencesKey("alice"))).toBe(false);
-  });
-
-  it("anything unreadable is hidden; a blocked storage never throws", () => {
-    store.set(chatViewKey("alice"), "{nope");
-    expect(readShowErrors("alice")).toBe(false);
-    store.set(chatViewKey("alice"), '{"showErrors":"yes"}');
-    expect(readShowErrors("alice")).toBe(false);
-    vi.stubGlobal("localStorage", { getItem: () => { throw new Error("SecurityError"); }, setItem: () => { throw new Error("QuotaExceeded"); } });
-    expect(readShowErrors("alice")).toBe(false);
-    expect(() => writeShowErrors("alice", true)).not.toThrow();
-  });
-
-  it("the hook reads the signed-in account's choice", () => {
-    writeShowErrors("alice", true);
-    const Probe = (p: { identity: string }) => <i>{String(useShowErrors(p.identity)[0])}</i>;
+  it("the choice web 0.18.0 stored carries over, once, as the kit's value; anything else is the default (hidden)", () => {
+    store.set(chatViewKey("alice"), '{"showErrors":true}');
+    store.set(chatViewKey("bob"), '{"showErrors":false}');
+    store.set(chatViewKey("carol"), "{nope");
     expect(renderToStaticMarkup(<Probe identity="alice" />)).toBe("<i>true</i>");
+    expect(store.get(chatViewKey("alice"))).toBe("1");
     expect(renderToStaticMarkup(<Probe identity="bob" />)).toBe("<i>false</i>");
+    expect(store.has(chatViewKey("bob"))).toBe(false);
+    migrateShowErrors(chatViewKey("carol"));
+    expect(store.has(chatViewKey("carol"))).toBe(false);
+    // Already the kit's value: left as it is.
+    migrateShowErrors(chatViewKey("alice"));
+    expect(store.get(chatViewKey("alice"))).toBe("1");
+  });
+
+  it("hidden by default, per account; a view choice kept apart from the run preferences; nothing read while signed out", () => {
+    expect(renderToStaticMarkup(<Probe identity="dave" />)).toBe("<i>false</i>");
+    expect(chatViewKey("alice")).not.toBe(preferencesKey("alice"));
     expect(renderToStaticMarkup(<Probe identity="" />)).toBe("<i>false</i>");
+    expect([...store.keys()]).toEqual([]);
   });
 });
 

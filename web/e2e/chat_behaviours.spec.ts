@@ -139,6 +139,9 @@ type Gateway = {
   answerStarts(): void;
   /** Every POST /commands (cancels), with its body. */
   commands: Array<Record<string, any>>;
+  /** The discussions asked of the automation (their bodies), and how many of the next are refused. */
+  discussions: Array<Record<string, any>>;
+  refuseDiscuss: number;
   /** The runs the gateway created (accepted starts), listed by `runs?session_id=`. */
   created: Array<{ run_id: string; session_id: string; created_at: string; status: string; prompt: string }>;
   signedIn: boolean;
@@ -152,7 +155,7 @@ type Gateway = {
 async function mockGateway(page: Page): Promise<Gateway> {
   const held: Array<() => void> = [];
   const gateway: Gateway = {
-    starts: [], asked: 0, refuse: 0, holdStarts: false, commands: [], created: [], signedIn: true, user: "tester",
+    starts: [], asked: 0, refuse: 0, holdStarts: false, commands: [], created: [], discussions: [], refuseDiscuss: 0, signedIn: true, user: "tester",
     answerStarts() {
       gateway.holdStarts = false;
       for (const go of held.splice(0)) go();
@@ -204,6 +207,14 @@ async function mockGateway(page: Page): Promise<Gateway> {
     if (p === "automations" && method === "GET") return json({ items: [summary], next_cursor: null, paused_automations_count: 0, archived_automations: 0, archived_automations_count: 0 });
     if (p === `automations/${INBOX}/occurrences`) return json({ items: ROWS, next_cursor: null });
     if (method === "POST" && p === `automations/${INBOX}/seen`) return json({ ok: true });
+    if (method === "POST" && p === `automations/${INBOX}/discuss`) {
+      gateway.discussions.push(route.request().postDataJSON());
+      if (gateway.refuseDiscuss > 0) {
+        gateway.refuseDiscuss -= 1;
+        return json({ detail: "The gateway is restarting." }, 503);
+      }
+      return json({ session_id: SESSION, run_id: RUN, session_kind: "discussion", workspace_root: "/own", mounted_workspace: "/auto" });
+    }
     if (/^runs\/occ-run-\d+\/input_data$/.test(p)) return json({ input_data: {} });
     if (/^runs\/[^/]+\/view\/stream$/.test(p)) return route.fulfill({ status: 204, body: "" }).catch(() => undefined);
     if (/^runs\/[^/]+\/(ledger|history_bundle|artifacts)/.test(p)) return json({ items: [], next_after: 0, has_more: false });
@@ -294,7 +305,7 @@ test.describe("the automation page", () => {
     await expect(toggle).toHaveAttribute("data-errors", "shown");
     await expect(toggle).toContainText("3 failed runs shown");
     await expect(main.getByText("IMAP read timed out (run 9)")).toHaveCount(1);
-    expect(await page.evaluate((key) => localStorage.getItem(key), `abstractcode.chat_view.v1:${IDENTITY}`)).toBe('{"showErrors":true}');
+    expect(await page.evaluate((key) => localStorage.getItem(key), `abstractcode.chat_view.v1:${IDENTITY}`)).toBe("1");
     // Kept for the account: after a reload the failed runs are still shown.
     await page.reload();
     await ready(page);
@@ -609,6 +620,90 @@ test.describe("what a send does when the person moves on, signs out or retries",
     await expect(kept(page)).toHaveCount(0);
     await notSent(page).getByRole("button", { name: "Retry" }).click();
     await expect.poll(() => gateway.starts.map((b) => b.input_data?.prompt)).toEqual(["only once, please"]);
+  });
+
+  test("a 'Not sent' message survives opening an automation and coming back (the chat is remounted)", async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 720 });
+    const gateway = await mockGateway(page);
+    await page.goto(origin);
+    await ready(page);
+    await openA(page);
+    gateway.refuse = 1;
+    await composer(page).fill("still here after the round trip");
+    await composer(page).press("Enter");
+    await expect(notSent(page)).toHaveCount(1);
+    await openInbox(page);
+    await page.getByRole("button", { name: "Back to the conversation" }).click();
+    await expect(notSent(page)).toHaveCount(1);
+    await expect(notSent(page)).toContainText("still here after the round trip");
+    await expect(kept(page)).toHaveCount(0);
+    await notSent(page).getByRole("button", { name: "Retry" }).click();
+    await expect.poll(() => gateway.starts.map((b) => b.input_data?.prompt)).toEqual(["still here after the round trip"]);
+  });
+
+  test("a talk message refused, then the page left and opened again: its Retry is the same request, for the same run", async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 720 });
+    const gateway = await mockGateway(page);
+    await page.goto(origin);
+    await ready(page);
+    await openInbox(page);
+    gateway.refuseDiscuss = 1;
+    const talk = page.locator(".code-automation-main .pc-composer textarea");
+    await talk.fill("what changed in the last run?");
+    await talk.press("Enter");
+    const unsentTalk = page.locator(".code-automation-main .pc-chat-item--unsent");
+    await expect(unsentTalk).toHaveCount(1);
+    await page.getByRole("button", { name: "Back to the conversation" }).click();
+    await openInbox(page);
+    await expect(unsentTalk).toHaveCount(1);
+    await unsentTalk.getByRole("button", { name: "Retry" }).click();
+    await expect.poll(() => gateway.discussions.length).toBe(2);
+    const [first, retry] = gateway.discussions;
+    expect(retry.request_id).toBe(first.request_id);
+    expect(retry.occurrence_index).toBe(first.occurrence_index);
+  });
+
+  test("signed out and back in as the same account: a 'Not sent' message is still there, also after an automation round trip", async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 720 });
+    const gateway = await mockGateway(page);
+    await page.goto(origin);
+    await ready(page);
+    await openA(page);
+    gateway.refuse = 1;
+    await composer(page).fill("kept for my account");
+    await composer(page).press("Enter");
+    await expect(notSent(page)).toHaveCount(1);
+    const signIn = await signOutAndInAs(page, gateway, "tester");
+    await signIn();
+    await openA(page);
+    await expect(notSent(page)).toHaveCount(1);
+    await openInbox(page);
+    await page.getByRole("button", { name: "Back to the conversation" }).click();
+    await expect(notSent(page)).toHaveCount(1);
+    await expect(notSent(page)).toContainText("kept for my account");
+  });
+
+  test("a Retry refused while its chat is off screen stays one 'Not sent' message, never also a note", async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 720 });
+    const gateway = await mockGateway(page);
+    await page.goto(origin);
+    await ready(page);
+    await openA(page);
+    gateway.refuse = 1;
+    await composer(page).fill("retried away from here");
+    await composer(page).press("Enter");
+    await expect(notSent(page)).toHaveCount(1);
+    gateway.holdStarts = true;
+    gateway.refuse = 1;
+    await notSent(page).getByRole("button", { name: "Retry" }).click();
+    await expect.poll(() => gateway.asked).toBe(2);
+    await openInbox(page);
+    gateway.answerStarts();
+    await page.waitForTimeout(800);
+    await page.getByRole("button", { name: "Back to the conversation" }).click();
+    await expect(notSent(page)).toHaveCount(1);
+    await expect(kept(page)).toHaveCount(0);
+    expect(gateway.starts).toEqual([]);
   });
 
   test("Retry leaves what the person typed since in the message box", async ({ page }) => {
