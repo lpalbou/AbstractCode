@@ -22,7 +22,7 @@ import {
   type OccurrenceRow,
   type VoicePreferences,
 } from "@abstractframework/ui-kit";
-import { AutomationView, WorkspaceBrowser, openGatewayResource, renderAutomationText, type AutomationChatProps, type RunContextReader } from "@abstractframework/panel-chat";
+import { AutomationView, ChatSendAttempts, WorkspaceBrowser, openGatewayResource, renderAutomationText, type AutomationChatProps, type ChatUnsentCopy, type RunContextReader } from "@abstractframework/panel-chat";
 /**
  * Automations in the AbstractCode web app: a sidebar section (every automation of the signed-in
  * gateway user, state as text + icon, what runs now, the next run) and, for the selected one, the
@@ -570,25 +570,6 @@ export function AutomationFacts(props: {
 }
 
 /**
- * "Talk about its latest run" with a Retry that is the same request: the run the message was written
- * for and one request id per message, reused by every attempt until one goes (then forgotten).
- */
-export function talkAttempts(newRequestId: () => string = newId) {
-  const open = new Map<string, { index: number; requestId: string }>();
-  return {
-    /** The attempt for these words: the first one's run and id. */
-    attempt(key: string, index: number): { index: number; requestId: string } {
-      const first = open.get(key) ?? { index, requestId: newRequestId() };
-      open.set(key, first);
-      return first;
-    },
-    done(key: string): void {
-      open.delete(key);
-    },
-  };
-}
-
-/**
  * The main area for the selected automation: panel-chat's `AutomationView`, the same automation page
  * as AbstractObserver's and AbstractAssistant's (the kit's header card and this app's facts, then the
  * runs as the page's one scroll surface, which always keep most of the height: the kit makes the
@@ -611,6 +592,11 @@ export function AutomationMain(props: {
   /** Earlier failed runs shown (the account's choice, shared with the conversation); hidden by default. */
   showErrors?: boolean;
   onShowErrorsChange?(show: boolean): void;
+  /** The "Not sent" talk messages kept by the app (panel-chat `initialUnsent` / `onUnsentChange`, under the automation's id). */
+  initialUnsent?: readonly ChatUnsentCopy[];
+  onUnsentChange?(list: ChatUnsentCopy[], conversation: string): void;
+  /** The talk attempts, held by the app beside the unsent messages (so a Retry after leaving the page is the same request); absent: the page's own. */
+  talks?: ChatSendAttempts<number>;
   nowMs?: number;
 }): React.ReactElement {
   const ctl = props.ctl;
@@ -624,7 +610,9 @@ export function AutomationMain(props: {
   const [discussAt, setDiscussAt] = useState<{ automationId: string; index: number } | null>(null);
   const [earlier, setEarlier] = useState(false);
   const [voiceError, setVoiceError] = useState("");
-  const talks = useRef(talkAttempts());
+  // "Talk about its latest run": a Retry is the same request (the run it was written for, the first id).
+  const ownTalks = useRef(new ChatSendAttempts<number>(newId));
+  const talks = { current: props.talks ?? ownTalks.current };
   const voice = useWorkspaceVoice({
     scope: automationId,
     runId: props.enabled ? automationId : "",
@@ -712,14 +700,18 @@ export function AutomationMain(props: {
                     loadingEarlier: earlier,
                   }
                 : {}),
-              // "Talk about its latest run": a Retry is the same request (the run it was written for, the first id).
               onTalk: (text, index) => {
-                const key = `${d.automationId}\u0000${text}`;
-                const first = talks.current.attempt(key, index);
-                return discussRun(ctl, props.host, d.automationId, first.index, text, first.requestId).then((r) => {
-                  talks.current.done(key);
+                const first = talks.current.attempt(d.automationId, text, index);
+                return discussRun(ctl, props.host, d.automationId, first.data, text, first.requestId).then((r) => {
+                  talks.current.done(first.key);
                   return r;
                 });
+              },
+              ...(props.initialUnsent ? { initialUnsent: props.initialUnsent } : {}),
+              onUnsentChange: (list, conversation) => {
+                // A talk message that left the list (deleted, put back in the box) lets go of its attempt.
+                talks.current.retain((key) => JSON.parse(key)[0] !== conversation || list.some((c) => ChatSendAttempts.keyOf(conversation, c.text) === key));
+                props.onUnsentChange?.(list, conversation);
               },
               nowMs,
               messageProps,

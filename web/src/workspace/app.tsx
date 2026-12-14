@@ -1,4 +1,4 @@
-import {WorkflowChat, useWorkflowSession, conversationSnapshot, playConversationCue, conversationReply, presentInteraction, mentionResend, mentionsStoppedError, type WorkflowChatSend, type ChatAuthor, type ChatMentionCandidate, type ChatMentionSent, type ChatMessageMention, type MentionResend} from "@abstractframework/panel-chat";
+import {WorkflowChat, ChatSendAttempts, useWorkflowSession, conversationSnapshot, playConversationCue, conversationReply, presentInteraction, mentionResend, mentionsStoppedError, type ChatUnsentCopy, type WorkflowChatSend, type ChatAuthor, type ChatMentionCandidate, type ChatMentionSent, type ChatMessageMention, type MentionResend} from "@abstractframework/panel-chat";
 import { useConversationView } from "./conversation_view";
 import { mentionCard } from "./mention_card";
 import { MENTIONS_UNAVAILABLE, agentNotAddressed, conversationWorkflowTurn, entityCandidates, entityMentionCards, entityMentions, filterMentionCandidates, foldRepeatedTurns, isSideTurn, mentionMessageKey, mentionRepeatOf, mentionRequestBody, mentionRoster, mentionsSummary, sendMentions, sentMessageMentions, startRunMentions, startedTurn, withLiveAuthors, withPendingMentions, withSentMentions, pendingMentionsFor, PENDING_MENTION_ID, type EntityMentionCard, type PendingMention, type StartedTurn } from "./mentions";
@@ -112,7 +112,7 @@ import {
 import { listStaleAtFollow, needsYou, useEventsStart, useMeEvents } from "./me_events";
 import {
   readPreferences,
-  useShowErrors,
+  useAccountShowErrors,
   writePreferences,
 } from "./preferences";
 // Kit gap K3 (ui-primitives 0030): the controller does not derive the "streaming unsupported" / malformed-delta notes.
@@ -375,13 +375,22 @@ export function CodeWorkspace() {
   draftRef.current = draft;
   // Messages kept whole above the message box until dismissed (held_start.ts KeptMessage).
   const [unsent, setUnsent] = useState<KeptMessage[]>([]);
-  const unsentRef = useRef(unsent);
-  unsentRef.current = unsent;
   // Messages that could not be sent in a conversation never started, by session: if the person
   // leaves it (it has no card to come back to), they move to the kept note.
-  const strandable = useRef(new Map<string, string[]>());
+  // The messages the chats could not send (panel-chat `onUnsentChange`), every conversation's and
+  // automation's: passed back as `initialUnsent`, so a "Not sent" message survives its chat being
+  // remounted (another conversation, an automation page, and back). Dropped on an account change.
+  const unsentCopies = useRef<ChatUnsentCopy[]>([]);
+  // Whose they are: kept through a sign-out, dropped when another account signs in.
+  const unsentOwner = useRef("");
+  // "Talk about its latest run" attempts (one request id and run per message), beside the messages
+  // they belong to: a Retry after leaving the automation page is still the same request.
+  const talkAttempts = useRef(new ChatSendAttempts<number>(newId));
+  const keepUnsentCopies = useCallback((list: ChatUnsentCopy[], conversation: string) => {
+    unsentCopies.current = [...unsentCopies.current.filter((c) => c.conversation !== conversation), ...list];
+  }, []);
   // Earlier errors in the chats, shown or hidden: this account's choice in this browser (hidden by default).
-  const [showErrors, setShowErrors] = useShowErrors(identity);
+  const showErrors = useAccountShowErrors(identity);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   // The whole gateway is paused (`event: host` on the open run's stream): the message waits.
@@ -906,11 +915,16 @@ export function CodeWorkspace() {
     uploads.clear();
     setError("");
     setNotice("");
-    // A person's words never reach another account: the messages kept after a dropped start go (the
-    // ones that could not be sent go with the chat, remounted per account), and a start still waiting
-    // for the workspace is cancelled.
+    // A person's words never reach another account: the messages kept after a dropped start go, and
+    // a start still waiting for the workspace is cancelled. The messages the chats could not send stay
+    // for the same account (they come back if it signs in again on this page) and go when another one
+    // signs in (each is keyed by its account or automation, never shown to another).
     setUnsent([]);
-    strandable.current = new Map();
+    if (identity && identity !== unsentOwner.current) {
+      unsentCopies.current = [];
+      talkAttempts.current = new ChatSendAttempts<number>(newId);
+      unsentOwner.current = identity;
+    }
     heldStartRef.current?.abort();
     if (!identity) {
       setAttachments([]);
@@ -932,16 +946,19 @@ export function CodeWorkspace() {
     setPreferences(saved);
     setSelection(saved.workflow);
   }, [identity]);
-  // Leaving a conversation that was never started (no card to come back to): the messages that
-  // could not be sent there move to the kept note, whole (never stranded in a chat nobody can reopen).
+  // Leaving a conversation that was never started (no card to come back to): the messages its chat
+  // could not send move to the kept note, whole. Back in it (browser Back), the chat shows them again
+  // as "Not sent" with Retry, so their note goes (one place, one send).
   const lastSession = useRef(session);
   useEffect(() => {
     const left = lastSession.current;
     lastSession.current = session;
     if (left.sessionId === session.sessionId) return;
-    const words = strandable.current.get(left.sessionId);
-    strandable.current.delete(left.sessionId);
-    if (words?.length && !left.runId) setUnsent((list) => words.reduce((now, text) => keepMessage(now, { kind: "stranded", text, from: { sessionId: left.sessionId, runId: "" } }), list));
+    const stranded = left.runId ? [] : unsentCopies.current.filter((c) => c.conversation === `${identity}:${left.sessionId}`);
+    setUnsent((list) => {
+      const back = list.filter((k) => !(k.kind === "stranded" && k.from?.sessionId === session.sessionId));
+      return stranded.reduce((now, c) => keepMessage(now, { kind: "stranded", text: c.text, from: { sessionId: left.sessionId, runId: "" } }), back);
+    });
   });
   useEffect(() => {
     if (!identity) return;
@@ -1887,7 +1904,6 @@ export function CodeWorkspace() {
     const asked = { sessionId: sessionRef.current.sessionId, runId: sessionRef.current.runId };
     try {
       await sendMessage(text, opts);
-      forgetStrandable(asked.sessionId, text);
     } catch (reason) {
       if (isMovedStart(reason)) return;
       // Signed out (or in as someone else) while it waited: nothing of it reaches the next account.
@@ -1896,36 +1912,16 @@ export function CodeWorkspace() {
       // It failed while its conversation's chat was not on screen (the person opened another
       // conversation, or an automation page): said in the kept note, with the reason, the words and
       // a way back to where it was written (no bubble could hold it).
-      if (sessionRef.current.sessionId !== asked.sessionId || automationViewRef.current) {
+      // A Retry of a message its chat still holds stays that message ("Not sent" again on return),
+      // never also a note.
+      const held = unsentCopies.current.some((c) => c.conversation === `${askedBy}:${asked.sessionId}` && c.text.trim() === text.trim());
+      if (!held && (sessionRef.current.sessionId !== asked.sessionId || automationViewRef.current)) {
         if (text.trim()) setUnsent((list) => keepMessage(list, { kind: "failed", text: text.trim(), reason: formatError(reason), from: asked }));
         return;
       }
-      // "Not sent" in this conversation (the chat's bubble, with Retry): one entry per message (a
-      // failed Retry is the same message).
-      if (text.trim()) strandable.current.set(asked.sessionId, [...(strandable.current.get(asked.sessionId) || []).filter((t) => t !== text.trim()), text.trim()]);
+      // "Not sent" in this conversation: the chat's bubble, with Retry.
       throw reason;
     }
-  }
-  function bubbleShown(sessionId: string, text: string) {
-    const words = text.trim();
-    if (!unsentRef.current.some((k) => k.kind === "stranded" && k.from?.sessionId === sessionId && k.text.trim() === words)) return;
-    queueMicrotask(() => {
-      setUnsent((list) => list.filter((k) => !(k.kind === "stranded" && k.from?.sessionId === sessionId && k.text.trim() === words)));
-      // Leaving it again moves it back to the note.
-      strandable.current.set(sessionId, [...(strandable.current.get(sessionId) || []).filter((t) => t !== words), words]);
-    });
-  }
-  function forgetDeletedUnsent(sessionId: string, shown: string) {
-    const list = strandable.current.get(sessionId) || [];
-    const words = (t: string) => t.replace(/\s+/g, " ").trim();
-    // The bubble's words as drawn; a single entry is the one deleted whatever the drawing did to them.
-    const gone = list.find((t) => words(t) === words(shown)) ?? (list.length === 1 ? list[0] : undefined);
-    if (gone) forgetStrandable(sessionId, gone);
-  }
-  function forgetStrandable(sessionId: string, text: string) {
-    const left = (strandable.current.get(sessionId) || []).filter((t) => t !== text.trim());
-    if (left.length) strandable.current.set(sessionId, left);
-    else strandable.current.delete(sessionId);
   }
   async function sendMessage(text: string, opts?: { signal?: AbortSignal; mentions?: readonly ChatMentionSent[] }) {
     const mentions = opts?.mentions ?? [];
@@ -2720,8 +2716,10 @@ export function CodeWorkspace() {
               onEdit={openAutomationSettings}
               onEditWorkspaces={openAutomationWorkspaces}
               {...(automationWorkflowName ? { workflowName: automationWorkflowName } : {})}
-              showErrors={showErrors}
-              onShowErrorsChange={setShowErrors}
+              {...showErrors}
+              initialUnsent={unsentCopies.current}
+              onUnsentChange={keepUnsentCopies}
+              talks={talkAttempts.current}
               nowMs={automationNowMs}
             />
           ) : (
@@ -2729,12 +2727,6 @@ export function CodeWorkspace() {
             className="code-conversation"
             id="code-conversation"
             tabIndex={-1}
-            // A message deleted from its "Not sent" bubble is not kept for the note on leaving
-            // (panel-chat gives a WorkflowChat host no Delete callback: its button, and the bubble's words).
-            onClickCapture={(e) => {
-              const bubble = (e.target as Element | null)?.closest?.('[data-action="discard-unsent"]')?.closest(".pc-chat-item--unsent");
-              if (bubble) forgetDeletedUnsent(session.sessionId, bubble.querySelector(".pc-chat-content")?.textContent || "");
-            }}
           >
             {/* This client's trouble reaching the gateway: the page's one notice (operator 2026-11-08),
                 with Retry now / Stop retrying. The run's own state stays the view's (status bar). */}
@@ -2951,9 +2943,6 @@ export function CodeWorkspace() {
               messageProps={{
                 renderMentionCard: (mention) => mentionCard(mention, entityCards.current?.identity === identity ? entityCards.current.cards : null),
                 renderFooter: (message) => {
-                  // A "Not sent" bubble on screen again (browser Back to a conversation never started):
-                  // its words are there to Retry, so the kept note for them goes (one place, one send).
-                  if (message.unsent) bubbleShown(session.sessionId, message.content);
                   // The shared card owns the pending reply's body indicator.
                   if (String(message.id || "").startsWith(PENDING_MENTION_ID)) return null;
                   const status = message.runId === session.runId ? snapshot.status : catalog.sessionActivity[session.sessionId]?.content.find((c) => c.runId === message.runId)?.status;
@@ -2980,8 +2969,9 @@ export function CodeWorkspace() {
               onDraftChange={setDraft}
               onSend={send}
               sendRef={chatSend}
-              showErrors={showErrors}
-              onShowErrorsChange={setShowErrors}
+              {...showErrors}
+              initialUnsent={unsentCopies.current}
+              onUnsentChange={keepUnsentCopies}
               mentionCandidates={mentionCandidates}
               // The chat's one conversation identity (panel-chat: what could not be sent stays with
               // it; the account is part of it, so nothing of one account shows for another).

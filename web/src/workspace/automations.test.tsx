@@ -22,7 +22,7 @@ import {
   waitAnswerPayload,
   waitResumeCommand,
 } from "./automations";
-import { AutomationsSection, NewAutomationDialog, automationChatProps, automationHeaderProps, discussRun, folderRefreshKey, folderTitle, talkAttempts, workflowNameOf } from "./automations_view";
+import { AutomationsSection, NewAutomationDialog, automationChatProps, automationHeaderProps, discussRun, folderRefreshKey, folderTitle, workflowNameOf } from "./automations_view";
 import { AutomationCard } from "./sidebar_cards";
 import { servedSummary } from "./served_summary";
 
@@ -262,17 +262,6 @@ describe("the controller", () => {
     header.onEditOpenChange!(false);
     // A chip names its section: the Workflow panel's form opens there.
     expect(onEdit.mock.calls).toEqual([[INBOX, "schedule"], [INBOX, undefined]]);
-  });
-
-  it("\"Talk about its latest run\": a Retry is the same request (the run it was written for, the first id)", () => {
-    let n = 0;
-    const talks = talkAttempts(() => `rid-${++n}`);
-    expect(talks.attempt("a\u0000hello", 3)).toEqual({ index: 3, requestId: "rid-1" });
-    // Run 4 became the latest meanwhile: the retry still goes to run 3, with the same id.
-    expect(talks.attempt("a\u0000hello", 4)).toEqual({ index: 3, requestId: "rid-1" });
-    expect(talks.attempt("a\u0000other", 4)).toEqual({ index: 4, requestId: "rid-2" });
-    talks.done("a\u0000hello");
-    expect(talks.attempt("a\u0000hello", 4)).toEqual({ index: 4, requestId: "rid-3" });
   });
 
   it("names the flow as the workflow list does (the Flow chip), or not at all", () => {

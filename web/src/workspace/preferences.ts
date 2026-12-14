@@ -1,4 +1,5 @@
-import { useCallback, useState } from "react";
+import { useMemo } from "react";
+import { useStoredShowErrors } from "@abstractframework/panel-chat";
 import { normalizeSpeculationValue } from "@abstractframework/ui-kit";
 import { DEFAULT_PREFERENCES, type RunPreferences } from "./settings_panel";
 import { normalizeStreamReplies } from "./stream_replies";
@@ -61,47 +62,37 @@ export function writePreferences(identity: string, value: RunPreferences): void 
  * Earlier errors in the chats (the main conversation and the automation page): shown or hidden,
  * one choice per account in this browser, hidden by default (operator 2026-12-13: "by default, we
  * should hide the errors with a toggle to show/hide them"). A view choice, not a run setting: kept
- * apart from the run preferences above, which also describe an automation's definition.
+ * apart from the run preferences above, which also describe an automation's definition. Stored by
+ * panel-chat's `useStoredShowErrors` under this key.
  */
 export function chatViewKey(identity: string): string {
   return `abstractcode.chat_view.v1:${identity}`;
 }
 
-/** The stored choice; false (hidden) when signed out, never chosen, or unreadable. */
-export function readShowErrors(identity: string): boolean {
-  if (!identity) return false;
+/**
+ * Web 0.18.0 stored the choice as `{"showErrors":true}`; panel-chat stores "1" under the same key.
+ * Rewritten once, so the choice carries over (anything else unreadable is the default, hidden).
+ */
+export function migrateShowErrors(key: string, storage: Pick<Storage, "getItem" | "setItem" | "removeItem"> | null = typeof localStorage === "undefined" ? null : localStorage): void {
   try {
-    const saved: unknown = JSON.parse(localStorage.getItem(chatViewKey(identity)) || "{}");
-    return Boolean(saved) && typeof saved === "object" && (saved as { showErrors?: unknown }).showErrors === true;
+    const raw = storage?.getItem(key);
+    if (!raw || raw === "1" || !raw.startsWith("{")) return;
+    const saved: unknown = JSON.parse(raw);
+    if (saved && typeof saved === "object" && (saved as { showErrors?: unknown }).showErrors === true) storage?.setItem(key, "1");
+    else storage?.removeItem(key);
   } catch {
-    return false;
+    try {
+      storage?.removeItem(key);
+    } catch {
+      /* blocked storage: the default applies */
+    }
   }
 }
 
-export function writeShowErrors(identity: string, show: boolean): void {
-  if (!identity) return;
-  try {
-    localStorage.setItem(chatViewKey(identity), JSON.stringify({ showErrors: show }));
-  } catch {
-    /* The choice still applies for this page view. */
-  }
-}
-
-/** The choice of the signed-in account, and its setter (it writes at once; another account reads its own). */
-export function useShowErrors(identity: string): [boolean, (show: boolean) => void] {
-  const [state, setState] = useState(() => ({ identity, show: readShowErrors(identity) }));
-  // Another account: its own choice, read once (the render that sees it).
-  let show = state.show;
-  if (state.identity !== identity) {
-    show = readShowErrors(identity);
-    setState({ identity, show });
-  }
-  const set = useCallback(
-    (next: boolean) => {
-      writeShowErrors(identity, next);
-      setState({ identity, show: next });
-    },
-    [identity],
-  );
-  return [show, set];
+/** The signed-in account's choice, to spread on a chat (`{ showErrors, onShowErrorsChange }`); none signed in: for the page view. */
+export function useAccountShowErrors(identity: string): { showErrors: boolean; onShowErrorsChange: (show: boolean) => void } {
+  const key = identity ? chatViewKey(identity) : "";
+  // Before the kit reads the key (hooks run in order).
+  useMemo(() => key && migrateShowErrors(key), [key]);
+  return useStoredShowErrors(key || null);
 }

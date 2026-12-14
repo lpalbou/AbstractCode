@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [web 0.18.1] - 2026-12-14
+
+Takes AbstractUIC panel-chat 0.9.19 and ui-kit 0.9.34 (the floors are raised).
+
+- A message that could not be sent is still **Not sent**, with **Retry**, after you open an
+  automation or another conversation and come back (before, opening an automation lost it); the same
+  for a "Talk about its latest run" message on an automation's page. Another account never sees it.
+- A message deleted from its **Not sent** bubble, put back in the box with **Edit**, or sent by
+  **Retry** is never kept in the note above the message box when you leave a conversation that was
+  never started (the app now reads this from the chat instead of guessing it from the page).
+- The **Show** / **Hide** choice for earlier errors is kept as before, per account in this browser
+  (its stored value is converted once).
+- On a short window the automation page's message box starts at one line, beside its send button,
+  and the runs keep more of the height; a run's own buttons (**Discuss this run**, **Files**, **Open
+  run**, **Ledger**) are 44 px targets on a touch screen.
+
 ## [web 0.18.0] - 2026-12-14
 
 Takes AbstractUIC panel-chat 0.9.18 and ui-kit 0.9.33 (the floors are raised).
