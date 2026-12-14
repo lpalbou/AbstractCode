@@ -10568,6 +10568,184 @@ fn scrolled_up_renders_on_the_strip_and_esc_jump_never_arms_cancel() {
     );
 }
 
+/// Home / End on an empty composer (operator 2026-11-28: every chat goes
+/// to its beginning or its latest): Home shows the first turn, End is the
+/// live tail again, re-stuck exactly as Esc does — so the next Esc arms
+/// cancel, as it does after Esc's own jump.
+#[test]
+fn home_and_end_on_an_empty_composer_jump_to_the_transcript_ends() {
+    let mut h = harness();
+    h.turn();
+    // The Esc test's running transcript, long enough to scroll.
+    h.store.phase.set(Phase::Running);
+    h.store.run_id.set("run-1".into());
+    h.store.fold.update(|f| {
+        f.begin_run("run-1");
+        f.push_item(abstractcode::transcript::Item::user("long task".into()));
+        for i in 0..40 {
+            f.push_item(abstractcode::transcript::Item::Assistant {
+                text: format!("progress line {i}"),
+                final_answer: false,
+                author: None,
+            });
+        }
+    });
+    h.turn();
+    h.term.push_input(b"\x1b[H"); // Home
+    h.turn();
+    let screen = h.turn();
+    assert!(
+        screen.contains("progress line 0") && !screen.contains("progress line 39"),
+        "Home shows the beginning:\n{screen}"
+    );
+    assert!(
+        screen.contains("scrolled up"),
+        "and leaves the tail:\n{screen}"
+    );
+    h.term.push_input(b"\x1b[F"); // End
+    h.turn();
+    let screen = h.turn();
+    assert!(
+        screen.contains("progress line 39") && !screen.contains("scrolled up"),
+        "End is the live tail again:\n{screen}"
+    );
+    assert!(
+        h.store.last_esc.get_untracked().is_none(),
+        "End never arms cancel"
+    );
+    // Following again, exactly as after Esc: new lines show, and the next
+    // Esc (already at the tail) arms cancel.
+    h.store.fold.update(|f| {
+        f.push_item(abstractcode::transcript::Item::Assistant {
+            text: "progress line 40".into(),
+            final_answer: false,
+            author: None,
+        });
+    });
+    h.turn();
+    let screen = h.turn();
+    assert!(
+        screen.contains("progress line 40"),
+        "the tail is followed:\n{screen}"
+    );
+    h.press_escape();
+    h.turn();
+    h.turn();
+    assert!(
+        h.store.last_esc.get_untracked().is_some(),
+        "tail Esc arms cancel"
+    );
+}
+
+/// In a draft, Home / End are the composer's (line start / end): they
+/// never move the transcript, and the caret moves as always.
+#[test]
+fn home_and_end_in_a_draft_move_the_caret_not_the_transcript() {
+    let mut h = harness();
+    h.turn();
+    h.store.fold.update(|f| {
+        f.push_item(abstractcode::transcript::Item::user("long task".into()));
+        for i in 0..40 {
+            f.push_item(abstractcode::transcript::Item::Assistant {
+                text: format!("progress line {i}"),
+                final_answer: false,
+                author: None,
+            });
+        }
+    });
+    h.turn();
+    h.type_text("bc");
+    h.turn();
+    h.term.push_input(b"\x1b[H"); // Home: the caret to the line start
+    h.turn();
+    let screen = h.turn();
+    assert!(
+        screen.contains("progress line 39") && !screen.contains("progress line 0"),
+        "the transcript stays at its tail:\n{screen}"
+    );
+    h.type_text("a");
+    h.turn();
+    h.term.push_input(b"\x1b[F"); // End: the caret to the line end
+    h.turn();
+    h.type_text("d");
+    h.turn();
+    h.press_enter();
+    h.turn();
+    match h.find_cmd(|c| matches!(c, Cmd::Start { .. })) {
+        Some(Cmd::Start { prompt, .. }) => {
+            assert_eq!(prompt, "abcd", "the caret moved");
+        }
+        other => panic!("expected Cmd::Start, got {:?}", other.map(|_| "cmd")),
+    }
+}
+
+/// Home / End with the keyboard OUTSIDE the composer (Tab parks it on the
+/// transcript): they move the transcript even with words in the draft, and
+/// leave the draft alone. End re-sticks: new lines are followed again.
+#[test]
+fn home_and_end_off_the_composer_move_the_transcript_and_keep_the_draft() {
+    let mut h = harness();
+    h.turn();
+    h.store.phase.set(Phase::Running);
+    h.store.run_id.set("run-1".into());
+    h.store.fold.update(|f| {
+        f.begin_run("run-1");
+        f.push_item(abstractcode::transcript::Item::user("long task".into()));
+        for i in 0..40 {
+            f.push_item(abstractcode::transcript::Item::Assistant {
+                text: format!("progress line {i}"),
+                final_answer: false,
+                author: None,
+            });
+        }
+    });
+    h.turn();
+    h.type_text("keep this draft");
+    h.turn();
+    // Tab moves the keyboard off the composer, to the transcript.
+    h.type_text("\t");
+    h.turn();
+    h.term.push_input(b"\x1b[H"); // Home
+    h.turn();
+    let screen = h.turn();
+    assert!(
+        screen.contains("progress line 0") && !screen.contains("progress line 39"),
+        "Home shows the beginning with a draft in the box:\n{screen}"
+    );
+    assert!(
+        screen.contains("scrolled up"),
+        "and leaves the tail:\n{screen}"
+    );
+    assert!(
+        screen.contains("keep this draft"),
+        "the draft is untouched:\n{screen}"
+    );
+    h.term.push_input(b"\x1b[F"); // End
+    h.turn();
+    let screen = h.turn();
+    assert!(
+        screen.contains("progress line 39") && !screen.contains("scrolled up"),
+        "End is the live tail again:\n{screen}"
+    );
+    assert!(
+        screen.contains("keep this draft"),
+        "the draft is untouched:\n{screen}"
+    );
+    h.store.fold.update(|f| {
+        f.push_item(abstractcode::transcript::Item::Assistant {
+            text: "progress line 40".into(),
+            final_answer: false,
+            author: None,
+        });
+    });
+    h.turn();
+    let screen = h.turn();
+    assert!(
+        screen.contains("progress line 40"),
+        "the tail is followed:\n{screen}"
+    );
+}
+
 /// P0-1: submit anchors the elapsed clock — a stale hours-old
 /// `run_started` from a prior attach must never render into the new
 /// Starting window.
