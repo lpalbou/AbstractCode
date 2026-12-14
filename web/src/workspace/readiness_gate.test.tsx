@@ -4,7 +4,7 @@
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
-import { GATE_FAILED_TITLE, GATE_TITLE, OVERDUE_TEXT, ReadinessGate, SLOW_TEXT, TRYING_AGAIN, type ReadinessGateProps } from "./readiness_gate";
+import { GATE_FAILED_TITLE, GATE_TITLE, OVERDUE_TEXT, ReadinessGate, SLOW_TEXT, TRYING_AGAIN, lateReadsText, type ReadinessGateProps } from "./readiness_gate";
 import { WAITING_FOR_CATALOG, WAITING_FOR_CONVERSATION } from "./workspace_readiness";
 
 const noop = () => undefined;
@@ -32,6 +32,19 @@ describe("the readiness gate", () => {
     expect(html).toContain(SLOW_TEXT);
     expect(SLOW_TEXT).toBe("The gateway is taking longer than usual to answer.");
     expect(buttons(html)).toEqual(["Retry", "Connection settings", "Disconnect"]);
+  });
+
+  it("a long wait names the reads without an answer, and says when they were asked again (operator 2026-12-14)", () => {
+    const waiting = { kind: "waiting", what: WAITING_FOR_CATALOG, about: "catalog", overdue: false } as const;
+    const late = { pending: ["Tools", "Capabilities"], asked: 1 };
+    // Not while the wait is still short.
+    expect(render(waiting, { late })).not.toContain("Not answered yet");
+    expect(render(waiting, { slow: true, late })).toContain('<p class="code-ready-gate__slow code-ready-gate__late">Not answered yet: Tools, Capabilities.</p>');
+    expect(render({ ...waiting, overdue: true }, { slow: true, late: { pending: ["Workspace policy"], asked: 3 } })).toContain("Not answered yet: Workspace policy. Asked 3 times.");
+    // Nothing to name: nothing said. The opened conversation's wait is not the start set's.
+    expect(render(waiting, { slow: true, late: { pending: [], asked: 2 } })).not.toContain("Not answered yet");
+    expect(render({ kind: "waiting", what: WAITING_FOR_CONVERSATION, about: "conversation", overdue: true }, { slow: true, late })).not.toContain("Not answered yet");
+    expect([lateReadsText(undefined), lateReadsText({ pending: [], asked: 5 })]).toEqual(["", ""]);
   });
 
   it("slow on the opened conversation: New conversation too", () => {

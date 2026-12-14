@@ -91,6 +91,13 @@ type CatalogState = {
    * a new sign-in). A background refresh keeps it: a part that fails then keeps its earlier answer.
    */
   startSet: StartSet;
+  /**
+   * The start set being read: the parts not answered yet, and how many times it was asked since it
+   * last landed. The readiness gate names them once the wait is long (2026-12-14: a window that said
+   * "the gateway has not answered yet" for 20 s could not say which read, nor whether the reads had
+   * been started again). Empty once the start set has landed.
+   */
+  startWait: { pending: string[]; asked: number };
   /** The conversation list is being read (the first read, a refresh, "Load more"). */
   sessionsLoading: boolean;
   sessionsLoaded: boolean;
@@ -126,6 +133,7 @@ const empty: CatalogState = {
   iterationLimit: null,
   loading: false,
   startSet: { for: "", missing: [], unread: [], refused: [] },
+  startWait: { pending: [], asked: 0 },
   sessionsLoading: false,
   sessionsLoaded: false,
   errors: [],
@@ -138,6 +146,8 @@ const empty: CatalogState = {
 const NOT_ANSWERED = "The gateway has not answered yet.";
 /** A shared catalog the gateway does not serve (an answer, not a failure). */
 const notServed = (reason: any) => [403, 404, 501].includes(reason?.status);
+/** What each start read is, in the readiness gate's words (START_PATHS order). */
+export const START_LABELS = ["Workflows", "Workspace policy", "Tools", "Capabilities", "Shared workflows", "Gateway defaults", "This app's workflows"];
 const START_PATHS = [
   "bundles?all_versions=true&include_drafts=false",
   "workspace/policy",
@@ -207,6 +217,8 @@ export function useWorkspaceCatalog(identity: string, onAuthError: () => void, b
   // The start set's last answers (a retry reads only what failed and keeps the rest), and the parts
   // without an answer, with whether that was for want of one.
   const lastResults = useRef<Array<PromiseSettledResult<any> | undefined> | null>(null);
+  /** How many times the start set was asked since it last landed (CatalogState.startWait). */
+  const startAsked = useRef(0);
   // Continue anyway: the start set is applied before all its reads settled (settleNow).
   const forced = useRef(false);
   const failedParts = useRef<Array<{ index: number; transient: boolean }>>([]);
@@ -375,10 +387,12 @@ export function useWorkspaceCatalog(identity: string, onAuthError: () => void, b
       lastRuns.current = null;
     }
     if (!identity) {
+      startAsked.current = 0;
       setState(empty);
       return;
     }
-    setState((s) => ({ ...s, loading: true, sessionsLoading: true, capabilitiesLoading: true, errors: [], executable: { ...s.executable, status: "loading", error: "" } }));
+    const asked = ++startAsked.current;
+    setState((s) => ({ ...s, loading: true, sessionsLoading: true, capabilitiesLoading: true, errors: [], executable: { ...s.executable, status: "loading", error: "" }, startWait: { pending: START_LABELS, asked } }));
     // No read of the start set is cut short: one that the gateway is slow to answer keeps running and
     // is used when it lands; the readiness gate says it is late (deadline.ts OVERDUE_AFTER_MS).
     const request = (path: string) => gatewayRequest(gatewayApiPath(path), { signal: abort.signal });
@@ -402,6 +416,7 @@ export function useWorkspaceCatalog(identity: string, onAuthError: () => void, b
       results[index] = item;
       if (item.status === "rejected" && item.reason?.status === 401) onAuthError();
       if (forced.current || results.every(Boolean)) land(results);
+      else setState((s) => ({ ...s, startWait: { ...s.startWait, pending: START_LABELS.filter((_, i) => !results[i]) } }));
     };
     await Promise.all(
       [
@@ -429,6 +444,7 @@ export function useWorkspaceCatalog(identity: string, onAuthError: () => void, b
    */
   const land = useCallback((settled: Array<PromiseSettledResult<any> | undefined>) => {
     lastResults.current = settled;
+    startAsked.current = 0;
     // A read not answered yet (only after Continue anyway) counts as a failed one.
     const result = settled.map((item): PromiseSettledResult<any> => item ?? { status: "rejected", reason: new Error(NOT_ANSWERED) });
     const value = (i: number): any =>
@@ -520,6 +536,7 @@ export function useWorkspaceCatalog(identity: string, onAuthError: () => void, b
         defaultModel: failure(5).text && failure(5).transient && shown ? previous.defaultModel : defaultTextRoute(value(5)),
         loading: false,
         startSet: { for: identity, missing, unread, refused },
+        startWait: { pending: [], asked: 0 },
         // The conversation list says its own error whenever it lands (listConversations).
         errors: [...errors, ...previous.errors.filter((e) => e.startsWith("Conversations: "))],
       };

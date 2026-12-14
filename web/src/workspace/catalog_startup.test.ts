@@ -487,6 +487,32 @@ describe("the start set the readiness gate reads", () => {
     expect(view.catalog.startSet).toEqual({ for: "default:admin", missing: [], unread: [], refused: [] });
   });
 
+  it("names the reads not answered yet, and how many times they were asked (operator 2026-12-14)", async () => {
+    const view = mountCatalog();
+    await settle();
+    // Asked once; nothing has answered.
+    expect(view.catalog.startWait).toEqual({ asked: 1, pending: ["Workflows", "Workspace policy", "Tools", "Capabilities", "Shared workflows", "Gateway defaults", "This app's workflows"] });
+    await release("discovery/capabilities", {});
+    for (const [path, body] of START_SET.filter(([path]) => path !== "workspace/policy" && path !== "discovery/tools")) await release(path, body);
+    expect(view.catalog.startWait).toEqual({ asked: 1, pending: ["Workspace policy", "Tools"] });
+    // The whole start set asked again before it landed (a refresh): said, and every read is pending again.
+    void view.catalog.refresh();
+    await settle();
+    expect(view.catalog.startWait.asked).toBe(2);
+    expect(view.catalog.startWait.pending).toHaveLength(7);
+  });
+
+  it("once the start set has landed nothing is pending, and a later refresh is the first asking again", async () => {
+    const view = mountCatalog();
+    await settle();
+    await loadAll();
+    expect(view.catalog.startSet.for).toBe("default:admin");
+    expect(view.catalog.startWait).toEqual({ asked: 0, pending: [] });
+    void view.catalog.refresh();
+    await settle();
+    expect(view.catalog.startWait.asked).toBe(1);
+  });
+
   it("a refusal is said as one (not asked again by itself); a 5xx is not", async () => {
     const view = mountCatalog();
     await settle();

@@ -8,6 +8,15 @@ export const SLOW_AFTER_MS = 5000;
 export const SLOW_TEXT = "The gateway is taking longer than usual to answer.";
 export const TRYING_AGAIN = "Trying again…";
 export const OVERDUE_TEXT = "The gateway has not answered yet. It may still answer: AbstractCode goes on as soon as it does.";
+
+/**
+ * Which start reads have no answer yet, once the wait is long: "Not answered yet: Tools, Capabilities."
+ * and, when the reads were started more than once, "Asked 3 times." ("" when there is nothing to name).
+ */
+export function lateReadsText(late: { pending: string[]; asked: number } | undefined): string {
+  if (!late || !late.pending.length) return "";
+  return `Not answered yet: ${late.pending.join(", ")}.${late.asked > 1 ? ` Asked ${late.asked} times.` : ""}`;
+}
 export const GATE_TITLE = "Getting AbstractCode ready";
 export const GATE_FAILED_TITLE = "AbstractCode is not ready";
 
@@ -133,6 +142,8 @@ export type ReadinessGateProps = {
   onNewConversation: () => void;
   /** The app's gateway sign-in has ended (app_sign_in.ts): the one thing that helps. */
   signInAgain?: () => void;
+  /** The start set's reads without an answer and how often they were asked (use_workspace_catalog.ts startWait). */
+  late?: { pending: string[]; asked: number };
 };
 
 /**
@@ -179,6 +190,9 @@ export function ReadinessGate(props: ReadinessGateProps): React.ReactElement {
               <>
                 <p>{view.what}</p>
                 {overdue ? <p className="code-ready-gate__slow">{OVERDUE_TEXT}</p> : props.slow ? <p className="code-ready-gate__slow">{SLOW_TEXT}</p> : null}
+                {(overdue || props.slow) && view.about === "catalog" && lateReadsText(props.late) ? (
+                  <p className="code-ready-gate__slow code-ready-gate__late">{lateReadsText(props.late)}</p>
+                ) : null}
               </>
             ) : (
               <>
