@@ -3463,6 +3463,7 @@ recovers it.
 | `Esc` | scrolled up | Jump back to the live tail — that press is consumed (it never arms cancel) |
 | `Esc Esc` | while running, at the tail | Cancel the run (within 900ms). Under entity focus it explains instead: entity turns are non-interruptible |
 | `PgUp` / `PgDn` | anywhere | Scroll the transcript (PgDn to the tail re-sticks) |
+| `Home` / `End` | empty composer, or the keyboard outside it | The beginning / the end of the transcript; `End` re-sticks to the live tail as `Esc` does, `Home` lets older turns load as at the top. In a draft they move the caret (line start / end; `Ctrl+Home` / `Ctrl+End`: the draft's ends) |
 | mouse wheel | transcript | Scroll (unsticks from the tail) |
 | `Ctrl+D` | anywhere | Toggle detail view (thinking + tool results vs answers only) |
 | `Alt+E` | anywhere | Cycle conversation focus: agent → entity visit 1 → … → agent. Cycle order is the order conversations were opened — it never changes with how the header paints chips. Option+E on macOS with "Option as Meta/Esc+"; `/focus <name\|agent>` needs no modifier setting. (`Ctrl+E` is move-to-line-end in the composer) |
