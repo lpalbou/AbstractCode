@@ -18,7 +18,9 @@ cockpit — it starts runs, streams their ledgers live, renders reasoning cycles
 tool calls, and answers as they happen, resolves tool-approval and ask-user waits,
 steers the agent mid-run, and keeps a durable session with server-side history.
 
-Status: **0.16.0**, pre-alpha. What's new in 0.16.0: on the computer that runs the
+Status: **0.17.0**, pre-alpha. What's new in 0.17.0: **Home** and **End** go to the
+beginning and to the end of the transcript when the composer is empty (in a draft
+they still move the caret). What's new in 0.16.0: on the computer that runs the
 gateway, `abstractcode` works with nothing to set up; `abstractcode login --account <name>`
 signs in with a password and `abstractcode logout` ends it; a saved sign-in is used only
 for its own gateway and wins over a token left in the shell; a picture in the
@@ -2968,6 +2970,16 @@ All notable changes to this project are documented here. The format follows
 [SemVer](https://semver.org/).
 
 ## [Unreleased]
+
+## [0.17.0] - 2026-12-14
+
+### Added
+
+- **Home and End go to the beginning and to the end of the transcript**, as in
+  the other panes, when the composer is empty or the keyboard is outside it.
+  **End** follows the live tail again, as **Esc** does; at the beginning, older
+  turns load as they do at the top. In a draft, Home and End still move the
+  caret. Listed in `?` beside PgUp / PgDn.
 
 ## [0.16.0] - 2026-11-29
 

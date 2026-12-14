@@ -6,6 +6,8 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.17.0] - 2026-12-14
+
 ### Added
 
 - **Home and End go to the beginning and to the end of the transcript**, as in
